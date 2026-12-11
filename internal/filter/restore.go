@@ -14,6 +14,8 @@ import (
 // A Restorer is used by one response goroutine only.
 type Restorer struct {
 	phs     []string
+	maxLen  int
+	first   byte
 	plain   *strings.Replacer // placeholder -> original
 	escaped *strings.Replacer // placeholder -> original, JSON-escaped (JSON inside a string)
 	carry   map[string]string
@@ -26,7 +28,8 @@ type template struct {
 }
 
 // streamKeys are JSON keys whose string values arrive in deltas.
-var streamKeys = map[string]bool{"text": true, "thinking": true, "content": true,
+// (thinking is opaque and never restored.)
+var streamKeys = map[string]bool{"text": true, "content": true,
 	"reasoning_content": true, "partial_json": true, "arguments": true}
 
 // innerJSONKeys hold JSON text inside a string, so originals need double escaping.
@@ -37,11 +40,14 @@ func (s *Session) NewRestorer() *Restorer {
 	if len(s.seen) == 0 {
 		return nil
 	}
-	r := &Restorer{carry: map[string]string{}, tmpl: map[string]template{}}
+	r := &Restorer{carry: map[string]string{}, tmpl: map[string]template{}, first: s.e.ph.first}
 	var a, b []string
 	for k, ph := range s.seen {
 		orig := k[strings.IndexByte(k, 0)+1:]
 		r.phs = append(r.phs, ph)
+		if len(ph) > r.maxLen {
+			r.maxLen = len(ph)
+		}
 		a = append(a, ph, orig)
 		esc := string(marshalString(orig))
 		b = append(b, ph, esc[1:len(esc)-1])
@@ -58,13 +64,18 @@ func (r *Restorer) restore(key, s string) string {
 	return r.plain.Replace(s)
 }
 
-// RestoreJSON restores placeholders in a complete JSON body.
+// RestoreJSON restores placeholders in a complete JSON body (keys and values,
+// except under opaque keys).
 func (r *Restorer) RestoreJSON(body []byte) []byte {
 	if !json.Valid(body) {
 		return []byte(r.plain.Replace(string(body)))
 	}
-	return mapStrings(body, func(l lit) (string, bool) {
+	return mapStrings(body, func(l *lit) (string, bool) {
 		if l.IsKey {
+			n := r.plain.Replace(l.Str)
+			return n, n != l.Str
+		}
+		if opaqueKeys[l.Key] {
 			return "", false
 		}
 		n := r.restore(l.Key, l.Str)
@@ -74,8 +85,9 @@ func (r *Restorer) RestoreJSON(body []byte) []byte {
 
 // heldSuffix returns the tail of s that may be the beginning of a placeholder.
 func (r *Restorer) heldSuffix(s string) string {
-	for i := len(s) - 1; i >= 0 && len(s)-i <= 24; i-- {
-		if s[i] != '[' {
+	// the longest candidate first: with "<<" + "EMAIL-1>>" the held tail must be "<<", not "<"
+	for i := max(0, len(s)-r.maxLen+1); i < len(s); i++ {
+		if s[i] != r.first {
 			continue
 		}
 		suf := s[i:]
@@ -156,12 +168,16 @@ func (r *Restorer) event(lines []string) (pre []string, out []string) {
 	}
 	head := append(append([]string{}, lines[:di]...), lines[di+1:]...)
 	stop := false
-	res := mapStrings([]byte(data), func(l lit) (string, bool) {
+	res := mapStrings([]byte(data), func(l *lit) (string, bool) {
 		if l.IsKey {
-			return "", false
+			n := r.plain.Replace(l.Str)
+			return n, n != l.Str
 		}
 		if l.Key == "type" && (l.Str == "content_block_stop" || l.Str == "message_stop" || l.Str == "message_delta") {
 			stop = true
+		}
+		if opaqueKeys[l.Key] {
+			return "", false
 		}
 		if !streamKeys[l.Key] {
 			n := r.restore(l.Key, l.Str)

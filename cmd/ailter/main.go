@@ -1,0 +1,329 @@
+// Command ailter is a local filtering proxy: it redacts personal data and
+// secrets from request bodies before they leave the machine and restores the
+// originals in responses.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dv-proj/ailter/internal/audit"
+	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/logfile"
+	"github.com/dv-proj/ailter/internal/netx"
+	"github.com/dv-proj/ailter/internal/proxy"
+)
+
+// Exit codes.
+const (
+	exitOK      = 0
+	exitRuntime = 1
+	exitConfig  = 2
+	exitBlocked = 3 // scan only: something would be blocked
+)
+
+// version is set at build time (-ldflags "-X main.version=..."); "go install
+// module@vX.Y.Z" builds take it from the module information.
+var version = "dev"
+
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
+		args = []string{"version"}
+	}
+	cmd := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	switch cmd {
+	case "serve":
+		return runServe(args, stdout, stderr, getenv)
+	case "scan":
+		return runScan(args, stdin, stdout, stderr, getenv)
+	case "check-config":
+		return runCheck(args, stdout, stderr, getenv)
+	case "install", "uninstall", "status":
+		return runTask(cmd, args, stdout, stderr, getenv)
+	case "version":
+		fmt.Fprintln(stdout, "ailter", buildVersion())
+		return exitOK
+	case "help":
+		usage(stderr)
+		return exitOK
+	}
+	fmt.Fprintf(stderr, "ailter: unknown command %q\n", cmd)
+	usage(stderr)
+	return exitConfig
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `usage:
+  ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+  ailter scan [-config f] [-name n] [-json] [-show] < input
+  ailter check-config [-config f] [-name n]
+  ailter install [-config f] [-log f] [-now]   (Windows: run at logon via Task Scheduler)
+  ailter uninstall
+  ailter status [-config f]
+  ailter version                               (also -version)
+`)
+}
+
+func newLogger(c config.LogConfig, w io.Writer) *slog.Logger {
+	var lv slog.Level
+	_ = lv.UnmarshalText([]byte(c.Level))
+	opts := &slog.HandlerOptions{Level: lv}
+	if c.Format == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
+}
+
+func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var o config.Overrides
+	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
+	fs.StringVar(&o.Name, "name", "", "run only this named config of the file")
+	fs.StringVar(&o.Listen, "listen", "", "listen address (env AILTER_LISTEN)")
+	fs.StringVar(&o.Upstream, "upstream", "", "upstream base URL (env AILTER_UPSTREAM)")
+	fs.StringVar(&o.Mode, "mode", "", "enforce or dry_run (env AILTER_MODE)")
+	fs.StringVar(&o.LogLevel, "log-level", "", "debug, info, warn or error (env AILTER_LOG_LEVEL)")
+	check := fs.Bool("check", false, "validate the config and flags as serve would, then exit (0 ok, 2 invalid)")
+	explain := fs.Bool("explain", false, "like -check, and print every effective value with its source")
+	if err := fs.Parse(args); err != nil {
+		return exitConfig
+	}
+	cfgs, err := config.LoadAll(o, getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, "ailter:", err)
+		return exitConfig
+	}
+	if *check || *explain {
+		for _, cfg := range cfgs {
+			if code := checkServe(cfg, stderr); code != exitOK {
+				return code
+			}
+			if *explain {
+				if err := printExplain(stdout, cfg, len(cfgs) > 1 || cfg.Named()); err != nil {
+					fmt.Fprintln(stderr, "ailter:", err)
+					return exitConfig
+				}
+			}
+		}
+		return exitOK
+	}
+	return serveAll(cfgs, stderr)
+}
+
+// printExplain writes "path = value  (source)" lines, aligned.
+func printExplain(w io.Writer, cfg *config.Config, header bool) error {
+	vals, err := cfg.Explain()
+	if err != nil {
+		return err
+	}
+	if header {
+		fmt.Fprintf(w, "[%s]\n", cfg.Name())
+	}
+	width := 0
+	for _, v := range vals {
+		if n := len(v.Path) + 3 + len(v.Value); n > width && n <= 60 {
+			width = n
+		}
+	}
+	for _, v := range vals {
+		left := v.Path + " = " + v.Value
+		fmt.Fprintf(w, "%-*s  (%s)\n", width, left, v.Source)
+	}
+	return nil
+}
+
+// serveAll runs one listener per config in this process until a signal or an error.
+func serveAll(cfgs []*config.Config, stderr io.Writer) int {
+	logs := map[string]io.Writer{}
+	audits := map[string]*audit.Writer{}
+	logSets := map[string]config.LogConfig{}
+	auditSets := map[string]config.AuditConfig{}
+	var closers []func()
+	defer func() {
+		for _, c := range closers {
+			c()
+		}
+	}()
+	type unit struct {
+		srv *http.Server
+		log *slog.Logger
+	}
+	var units []unit
+	for _, cfg := range cfgs {
+		logOut := io.Writer(stderr)
+		if cfg.Log.Path != "" {
+			w, ok := logs[cfg.Log.Path]
+			if !ok {
+				lf, err := logfile.Open(cfg.Log.Path, cfg.Log.MaxMB, cfg.Log.Keep)
+				if err != nil {
+					fmt.Fprintf(stderr, "ailter: log.path: %v\n", err)
+					return exitRuntime
+				}
+				closers = append(closers, func() { _ = lf.Close() })
+				logs[cfg.Log.Path], w = lf, lf
+			}
+			logOut = w
+			if p, ok := logSets[cfg.Log.Path]; !ok {
+				logSets[cfg.Log.Path] = cfg.Log
+			} else if p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
+				fmt.Fprintf(stderr, "ailter: config %q: log.path %s is shared, max_mb/keep of the first config apply\n", cfg.Name(), cfg.Log.Path)
+			}
+		}
+		log := newLogger(cfg.Log, logOut)
+		if len(cfgs) > 1 || cfg.Named() {
+			log = log.With("config", cfg.Name())
+		}
+		for _, w := range cfg.Warnings() {
+			log.Warn(w)
+		}
+		aw, ok := audits[cfg.Audit.Path]
+		if ok {
+			if p := auditSets[cfg.Audit.Path]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint {
+				log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", "path", cfg.Audit.Path)
+			}
+		}
+		if !ok {
+			var err error
+			aw, err = audit.New(cfg.Audit.Path, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint)
+			if err != nil {
+				log.Error("audit", "err", err)
+				return exitRuntime
+			}
+			closers = append(closers, func() { aw.Close() })
+			audits[cfg.Audit.Path] = aw
+			auditSets[cfg.Audit.Path] = cfg.Audit
+		}
+		eng, err := cfg.Engine(aw.FingerprintFunc())
+		if err != nil {
+			fmt.Fprintln(stderr, "ailter:", err)
+			return exitConfig
+		}
+		up, _ := url.Parse(cfg.Upstream)
+		tr, err := netx.New(cfg.Network.Net())
+		if err != nil {
+			fmt.Fprintln(stderr, "ailter: config: network:", err)
+			return exitConfig
+		}
+		closers = append(closers, tr.CloseIdleConnections)
+		log.Info("ailter started", "listen", cfg.Listen, "upstream", up.String(), "mode", cfg.Mode, "entities", eng.Names())
+		bind := cfg.Network.Bind
+		if bind == "" {
+			bind = "none"
+		}
+		log.Info("network", "proxy", netx.RedactProxy(cfg.Network.Proxy), "bind", bind, "dial_timeout_ms", cfg.Network.DialTimeoutMS)
+		if err := netx.BindStatus(cfg.Network.Bind); err != nil {
+			log.Warn("network.bind is not usable now: requests fail until it is", "err", err)
+		}
+		if cfg.Mode == "dry_run" {
+			log.Warn("dry_run: requests are forwarded UNFILTERED")
+		}
+		units = append(units, unit{log: log, srv: &http.Server{
+			Addr:              cfg.Listen,
+			ReadHeaderTimeout: 10 * time.Second,
+			Handler: proxy.New(proxy.Options{
+				Upstream: up, Engine: eng, Log: log, Restore: cfg.Restore, DryRun: cfg.Mode == "dry_run",
+				MaxBody: int64(cfg.MaxBodyMB) << 20, ScanTimeout: time.Duration(cfg.ScanTimeoutMS) * time.Millisecond,
+				Audit: aw,
+			}),
+		}})
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, len(units))
+	for _, u := range units {
+		go func() { errc <- u.srv.ListenAndServe() }()
+	}
+	code := exitOK
+	select {
+	case err := <-errc:
+		fmt.Fprintln(stderr, "ailter: serve:", err)
+		code = exitRuntime
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, u := range units {
+		if err := u.srv.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			u.log.Error("shutdown", "err", err)
+		}
+	}
+	return code
+}
+
+// checkServe runs the start-up steps of serve that can reject a config (engine, network), without opening files or listening.
+func checkServe(cfg *config.Config, stderr io.Writer) int {
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	if _, err := cfg.Engine(nil); err != nil {
+		fmt.Fprintln(stderr, "ailter:", err)
+		return exitConfig
+	}
+	tr, err := netx.New(cfg.Network.Net())
+	if err != nil {
+		fmt.Fprintln(stderr, "ailter: config: network:", err)
+		return exitConfig
+	}
+	tr.CloseIdleConnections()
+	if err := netx.BindStatus(cfg.Network.Bind); err != nil {
+		fmt.Fprintln(stderr, "warning: network.bind is not usable now:", err)
+	}
+	fmt.Fprintln(stderr, "config ok")
+	return exitOK
+}
+
+func runCheck(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var o config.Overrides
+	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
+	fs.StringVar(&o.Name, "name", "", "named config of the file (required when there are several)")
+	if err := fs.Parse(args); err != nil {
+		return exitConfig
+	}
+	cfg, err := config.Load(o, getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, "ailter:", err)
+		return exitConfig
+	}
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	b, err := cfg.Effective()
+	if err != nil {
+		fmt.Fprintln(stderr, "ailter:", err)
+		return exitConfig
+	}
+	fmt.Fprintln(stdout, string(b))
+	return exitOK
+}

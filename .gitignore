@@ -1,3 +1,14 @@
-/ai-filter
+tmp/
 /bin/
+
 *.local.json
+
+# ignore all '.<somethng>' folders
+.*/
+# bit not ingore any '.github' folder
+!.github/
+
+/coverage.out
+
+# Own binary
+/ailter

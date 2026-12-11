@@ -1,64 +1,455 @@
 package proxy_test
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
-	"ai-filter/internal/filter"
-	"ai-filter/internal/modules"
-	"ai-filter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/audit"
+	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/filter"
+	"github.com/dv-proj/ailter/internal/netx"
+	"github.com/dv-proj/ailter/internal/proxy"
 )
 
-func TestProxy(t *testing.T) {
-	var got string
+// env is a proxy in front of a recording fake upstream.
+type env struct {
+	t        *testing.T
+	proxy    *httptest.Server
+	mu       sync.Mutex
+	upBodies []string
+	logs     *bytes.Buffer
+	respond  func(w http.ResponseWriter, body string)
+}
+
+func (e *env) upstreamBodies() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.upBodies...)
+}
+
+type setup struct {
+	cfg     string
+	eng     *filter.Engine
+	mutate  func(*proxy.Options)
+	respond func(w http.ResponseWriter, body string)
+}
+
+func newEnv(t *testing.T, s setup) *env {
+	t.Helper()
+	e := &env{t: t, logs: &bytes.Buffer{}, respond: s.respond}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		got = string(b)
+		e.mu.Lock()
+		e.upBodies = append(e.upBodies, string(b))
+		e.mu.Unlock()
+		if e.respond != nil {
+			e.respond(w, string(b))
+		}
 	}))
-	defer up.Close()
+	t.Cleanup(up.Close)
 	u, _ := url.Parse(up.URL)
-	e := filter.NewEngine()
-	em, _ := modules.New("email")
-	tk, _ := modules.New("token")
-	e.Add(em, filter.ActionRedact)
-	e.Add(tk, filter.ActionBlock)
-	p := httptest.NewServer(proxy.New(u, e, slog.New(slog.NewTextHandler(io.Discard, nil)), true))
-	defer p.Close()
+	eng := s.eng
+	if eng == nil {
+		cfg := s.cfg
+		if cfg == "" {
+			cfg = "{}"
+		}
+		c, err := config.Parse([]byte(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if eng, err = c.Engine(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := proxy.Options{Upstream: u, Engine: eng, Restore: true,
+		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: e.logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	if s.mutate != nil {
+		s.mutate(&o)
+	}
+	e.proxy = httptest.NewServer(proxy.New(o))
+	t.Cleanup(e.proxy.Close)
+	return e
+}
 
-	resp, _ := http.Post(p.URL+"/v1/messages", "application/json", strings.NewReader(`{"m":"hi a@b.com"}`))
-	resp.Body.Close()
-	if got != `{"m":"hi [EMAIL_1]"}` {
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+func (e *env) post(path, ct, body string) (*http.Response, string) {
+	e.t.Helper()
+	req, _ := http.NewRequest("POST", e.proxy.URL+path, strings.NewReader(body))
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	return e.do(req)
+}
+
+func (e *env) do(req *http.Request) (*http.Response, string) {
+	e.t.Helper()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+func TestForwardAndRestore(t *testing.T) {
+	e := newEnv(t, setup{respond: func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		var m map[string]string
+		_ = json.Unmarshal([]byte(body), &m)
+		_ = json.NewEncoder(w).Encode(map[string]string{"echo": m["m"]})
+	}})
+	resp, body := e.post("/v1/messages", "application/json", `{"m":"hi a@b.com"}`)
+	if got := e.upstreamBodies(); len(got) != 1 || got[0] != `{"m":"hi [EMAIL_1]"}` {
 		t.Errorf("upstream got %q", got)
 	}
-	got = ""
-	resp, _ = http.Post(p.URL, "application/json", strings.NewReader(`{"m":"AKIAIOSFODNN7EXAMPLE"}`))
-	resp.Body.Close()
-	if resp.StatusCode != 403 || got != "" {
-		t.Errorf("status=%d upstream=%q", resp.StatusCode, got)
+	if resp.StatusCode != 200 || strings.TrimSpace(body) != `{"echo":"hi a@b.com"}` {
+		t.Errorf("status %d body %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(e.logs.String(), "outcome=forwarded") {
+		t.Errorf("log: %s", e.logs.String())
 	}
 }
 
-func TestProxyRestore(t *testing.T) {
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"echo":"` + strings.Trim(string(b), `{}"m:`) + `"}`))
-	}))
-	defer up.Close()
-	u, _ := url.Parse(up.URL)
-	e := filter.NewEngine()
-	em, _ := modules.New("email")
-	e.Add(em, filter.ActionRedact)
-	p := httptest.NewServer(proxy.New(u, e, slog.New(slog.NewTextHandler(io.Discard, nil)), true))
-	defer p.Close()
-	resp, _ := http.Post(p.URL, "application/json", strings.NewReader(`{"m":"a@b.com"}`))
+func TestPlainTextBody(t *testing.T) {
+	e := newEnv(t, setup{})
+	e.post("/x", "text/plain", "mail a@b.com")
+	if got := e.upstreamBodies(); len(got) != 1 || got[0] != "mail [EMAIL_1]" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// Acceptance 27.
+func TestBlock(t *testing.T) {
+	secret := "AKIAIOSFODNN7EXAMPLE"
+	e := newEnv(t, setup{cfg: `{"modules":{"token":"block"}}`})
+	resp, body := e.post("/v1/messages", "application/json",
+		`{"messages":[{"content":"x"},{"content":[{"text":"key `+secret+`"}]}]}`)
+	if resp.StatusCode != 403 || resp.Header.Get("X-Ailter") != "blocked" {
+		t.Fatalf("status %d header %q", resp.StatusCode, resp.Header.Get("X-Ailter"))
+	}
+	var got struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type     string   `json:"type"`
+			Message  string   `json:"message"`
+			Entities []string `json:"entities"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err, body)
+	}
+	if got.Type != "error" || got.Error.Type != "ailter_blocked" || len(got.Error.Entities) != 1 || got.Error.Entities[0] != "token" ||
+		got.Error.Message != "ailter: request blocked: token at messages[1].content[0].text" {
+		t.Errorf("body %s", body)
+	}
+	if len(e.upstreamBodies()) != 0 {
+		t.Error("upstream received a request")
+	}
+	if strings.Contains(body, secret) || strings.Contains(e.logs.String(), secret) || strings.Contains(e.logs.String(), "AKIA") {
+		t.Errorf("value leaked:\nbody=%s\nlogs=%s", body, e.logs.String())
+	}
+	if !strings.Contains(e.logs.String(), "outcome=blocked") {
+		t.Errorf("log: %s", e.logs.String())
+	}
+}
+
+type fakeModule struct {
+	name string
+	find func(string) []filter.Match
+}
+
+func (f fakeModule) Name() string                 { return f.name }
+func (f fakeModule) Find(s string) []filter.Match { return f.find(s) }
+
+func fakeEngine(t *testing.T, find func(string) []filter.Match) *filter.Engine {
+	e, err := filter.NewEngine([]filter.Rule{{Mod: fakeModule{"fake", find}, Label: "FAKE", Action: filter.ActionRedact, Priority: 50}}, filter.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// Acceptance 28.
+func TestPanicIs500(t *testing.T) {
+	eng := fakeEngine(t, func(s string) []filter.Match { panic("boom: " + s) })
+	e := newEnv(t, setup{eng: eng})
+	resp, body := e.post("/x", "application/json", `{"m":"secretvalue"}`)
+	if resp.StatusCode != 500 || resp.Header.Get("X-Ailter") != "error" || !strings.Contains(body, `"ailter_error"`) {
+		t.Errorf("status %d body %s", resp.StatusCode, body)
+	}
+	if len(e.upstreamBodies()) != 0 {
+		t.Error("upstream received a request")
+	}
+	if strings.Contains(e.logs.String(), "secretvalue") || strings.Contains(body, "secretvalue") {
+		t.Error("panic value leaked")
+	}
+}
+
+// Acceptance 29.
+func TestScanTimeoutIs503(t *testing.T) {
+	eng := fakeEngine(t, func(s string) []filter.Match { time.Sleep(30 * time.Millisecond); return nil })
+	e := newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.ScanTimeout = time.Millisecond }})
+	resp, _ := e.post("/x", "application/json", `{"a":"one","b":"two"}`)
+	if resp.StatusCode != 503 {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	if len(e.upstreamBodies()) != 0 {
+		t.Error("upstream received a request")
+	}
+}
+
+// Acceptance 30.
+func TestRejectedBodies(t *testing.T) {
+	e := newEnv(t, setup{})
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte(`{"a":"b"}`))
+	zw.Close()
+	req, _ := http.NewRequest("POST", e.proxy.URL+"/x", &gz)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "gzip")
+	if resp, _ := e.do(req); resp.StatusCode != 415 {
+		t.Errorf("gzip: %d", resp.StatusCode)
+	}
+
+	if resp, _ := e.post("/x", "application/octet-stream", "ab\xff\xfecd"); resp.StatusCode != 415 {
+		t.Errorf("utf8: %d", resp.StatusCode)
+	}
+
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("f", "f.txt")
+	fw.Write([]byte("a@b.com"))
+	mw.Close()
+	if resp, _ := e.post("/x", mw.FormDataContentType(), mp.String()); resp.StatusCode != 415 {
+		t.Errorf("multipart: %d", resp.StatusCode)
+	}
+
+	big := strings.Repeat("a", 65<<20)
+	req, _ = http.NewRequest("POST", e.proxy.URL+"/x", strings.NewReader(big))
+	req.Header.Set("Content-Type", "text/plain")
+	if resp, err := http.DefaultClient.Do(req); err != nil {
+		t.Errorf("65 MiB: %v", err)
+	} else {
+		resp.Body.Close()
+		if resp.StatusCode != 413 {
+			t.Errorf("65 MiB: %d", resp.StatusCode)
+		}
+	}
+	// chunked body without Content-Length, also over the limit
+	e2 := newEnv(t, setup{mutate: func(o *proxy.Options) { o.MaxBody = 1 << 10 }})
+	req, _ = http.NewRequest("POST", e2.proxy.URL+"/x", io.MultiReader(strings.NewReader(strings.Repeat("a", 4096))))
+	req.Header.Set("Content-Type", "text/plain")
+	if resp, _ := e2.do(req); resp.StatusCode != 413 {
+		t.Errorf("chunked: %d", resp.StatusCode)
+	}
+	if len(e.upstreamBodies()) != 0 || len(e2.upstreamBodies()) != 0 {
+		t.Error("upstream received a rejected request")
+	}
+}
+
+// Acceptance 31.
+func TestDryRun(t *testing.T) {
+	e := newEnv(t, setup{cfg: `{"modules":{"token":"block"}}`, mutate: func(o *proxy.Options) { o.DryRun = true }})
+	body := `{"m":"a@b.com AKIAIOSFODNN7EXAMPLE"}`
+	resp, _ := e.post("/x", "application/json", body)
+	if resp.StatusCode != 200 {
+		t.Errorf("status %d", resp.StatusCode)
+	}
+	if got := e.upstreamBodies(); len(got) != 1 || got[0] != body {
+		t.Errorf("upstream got %q", got)
+	}
+	logs := e.logs.String()
+	if !strings.Contains(logs, "outcome=dry_run") || !strings.Contains(logs, "would_block") {
+		t.Errorf("log: %s", logs)
+	}
+}
+
+// Acceptance 32.
+func TestHealth(t *testing.T) {
+	e := newEnv(t, setup{})
+	resp, err := http.Get(e.proxy.URL + proxy.HealthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, _ := io.ReadAll(resp.Body)
-	if string(b) != `{"echo":"a@b.com"}` {
-		t.Errorf("got %s", b)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || strings.TrimSpace(string(b)) != `{"status":"ok"}` {
+		t.Errorf("status %d body %s", resp.StatusCode, b)
+	}
+	if len(e.upstreamBodies()) != 0 {
+		t.Error("health was forwarded")
+	}
+}
+
+func sse(events ...string) string {
+	var b strings.Builder
+	for _, e := range events {
+		b.WriteString("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + e + "\"}}\n\n")
+	}
+	b.WriteString("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+	return b.String()
+}
+
+// Acceptance 20: custom placeholder format end to end, split over SSE deltas.
+func TestCustomPlaceholderEndToEnd(t *testing.T) {
+	e := newEnv(t, setup{
+		cfg: `{"placeholder":"<<{LABEL}-{N}>>"}`,
+		respond: func(w http.ResponseWriter, body string) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl := w.(http.Flusher)
+			for _, ev := range []string{"mail <<EM", "AIL-", "1>> ok"} {
+				io.WriteString(w, sse(ev)[:strings.Index(sse(ev), "event: content_block_stop")])
+				fl.Flush()
+			}
+			io.WriteString(w, sse()) // the stop event
+		},
+	})
+	_, body := e.post("/x", "application/json", `{"m":"to ivan@example.com"}`)
+	if got := e.upstreamBodies(); len(got) != 1 || got[0] != `{"m":"to <<EMAIL-1>>"}` {
+		t.Errorf("upstream got %q", got)
+	}
+	if !strings.Contains(body, `"text":"ivan@example.com ok"`) || strings.Contains(body, "<<EMAIL") {
+		t.Errorf("response:\n%s", body)
+	}
+}
+
+// Acceptance 34: a JSON response larger than the limit is passed through complete.
+func TestLargeJSONResponseNotTruncated(t *testing.T) {
+	payload := `{"text":"[EMAIL_1] ` + strings.Repeat("x", 8000) + `"}`
+	e := newEnv(t, setup{
+		mutate: func(o *proxy.Options) { o.MaxBody = 4096 },
+		respond: func(w http.ResponseWriter, body string) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, payload)
+		},
+	})
+	_, body := e.post("/x", "application/json", `{"m":"a@b.com"}`)
+	if body != payload {
+		t.Errorf("body differs: len %d vs %d", len(body), len(payload))
+	}
+	if !strings.Contains(e.logs.String(), "level=WARN") {
+		t.Errorf("no warning logged: %s", e.logs.String())
+	}
+}
+
+func TestSSEOpaqueThinkingEndToEnd(t *testing.T) {
+	e := newEnv(t, setup{respond: func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"[EMAIL_1]\"}}\n\n")
+	}})
+	_, body := e.post("/x", "application/json", `{"m":"a@b.com"}`)
+	if !strings.Contains(body, `"thinking":"[EMAIL_1]"`) {
+		t.Errorf("thinking restored: %s", body)
+	}
+}
+
+func TestAuditEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/sub/audit.jsonl"
+	mk := func() (*audit.Writer, *env) {
+		aw, err := audit.New(path, 50, true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { aw.Close() })
+		c, _ := config.Parse([]byte(`{}`))
+		eng, _ := c.Engine(aw.FingerprintFunc())
+		return aw, newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit = aw }})
+	}
+	_, e := mk()
+	e.post("/v1/messages", "application/json", `{"messages":[{"content":"call +7 916 123-45-67"}]}`)
+	e.post("/v1/messages", "application/json", `{"messages":[{"content":"x"},{"content":"again +7 916 123-45-67"}]}`)
+	e.post("/v1/messages", "application/json", `{"messages":[{"content":"nothing here"}]}`)
+	recs := readAudit(t, path)
+	if len(recs) != 2 {
+		t.Fatalf("records: %d (no record without findings)", len(recs))
+	}
+	if recs[0].Items[0].FP == "" || recs[0].Items[0].FP != recs[1].Items[0].FP {
+		t.Errorf("fp: %+v %+v", recs[0].Items, recs[1].Items)
+	}
+	if recs[1].Items[0].Path != "messages[1].content" || recs[0].Outcome != "forwarded" || recs[0].Findings["phone"] != 1 {
+		t.Errorf("record: %+v", recs[1])
+	}
+	_, e2 := mk() // "restart": a new key
+	e2.post("/v1/messages", "application/json", `{"messages":[{"content":"call +7 916 123-45-67"}]}`)
+	recs = readAudit(t, path)
+	if len(recs) != 3 || recs[2].Items[0].FP == recs[0].Items[0].FP {
+		t.Errorf("fp after restart: %+v", recs)
+	}
+	raw := readFile(t, path)
+	for _, v := range []string{"916", "123-45-67", "+7"} {
+		if strings.Contains(raw, v) {
+			t.Errorf("audit file contains %q:\n%s", v, raw)
+		}
+	}
+}
+
+type countingRT struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (c *countingRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestTransportOption(t *testing.T) {
+	rt := &countingRT{}
+	e := newEnv(t, setup{mutate: func(o *proxy.Options) { o.Transport = rt }})
+	resp, err := http.Post(e.proxy.URL+"/v1/x", "text/plain", strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if rt.calls != 1 {
+		t.Errorf("custom transport used %d times", rt.calls)
+	}
+}
+
+// A failing dial (bind to a missing interface) is a 502 and nothing is sent.
+func TestBindKillSwitch(t *testing.T) {
+	tr, err := netx.New(netx.Options{Proxy: "none", Bind: "nonexistent-vpn0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, setup{mutate: func(o *proxy.Options) { o.Transport = tr }})
+	resp, err := http.Post(e.proxy.URL+"/v1/x", "text/plain", strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("status = %d", resp.StatusCode)
+	}
+	if n := len(e.upstreamBodies()); n != 0 {
+		t.Errorf("upstream got %d requests", n)
 	}
 }

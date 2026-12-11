@@ -1,0 +1,777 @@
+# Ailter
+[English version](README.md)
+
+Локальный фильтрующий прокси для ИИ-агентов для кодинга и любых других клиентов, совместимых с Anthropic или OpenAI (Claude Code, Codex CLI, Aider, OpenCode, Cline, ваши собственные скрипты). Он вырезает персональные данные и секреты из тел запросов до того, как они покинут машину, и восстанавливает оригиналы в ответах.
+
+```
+client ──► ailter (127.0.0.1:8787) ──► upstream API
+```
+
+Полное описание архитектуры, значений по умолчанию и приёмочных тестов находится в [docs/SPEC.md](docs/SPEC.md) (спецификация написана на английском). Этот README - краткое руководство.
+
+## Содержание
+
+- [Установка](#установка)
+  - [Windows](#windows)
+    - [Установщик (setup.exe)](#установщик-setupexe)
+    - [Скрипт PowerShell](#скрипт-powershell)
+    - [Архив zip](#архив-zip)
+  - [Linux и macOS](#linux-и-macos)
+    - [Скрипт](#скрипт)
+    - [Архив (tar.gz)](#архив-targz)
+  - [Go (любая ОС)](#go-любая-ос)
+    - [Linux и macOS](#linux-и-macos-1)
+    - [Windows](#windows-1)
+    - [Из локальной копии](#из-локальной-копии)
+  - [Обновление](#обновление)
+  - [Проверка установки](#проверка-установки)
+- [Использование](#использование)
+  - [Запуск на переднем плане](#запуск-на-переднем-плане)
+    - [Windows](#windows-2)
+    - [Linux и macOS](#linux-и-macos-2)
+    - [Go (любая ОС)](#go-любая-ос-1)
+    - [Сначала пробный запуск](#сначала-пробный-запуск)
+  - [Подключение агентов](#подключение-агентов)
+  - [Работа в фоне](#работа-в-фоне)
+    - [Windows](#windows-3)
+    - [Linux (systemd)](#linux-systemd)
+    - [macOS (launchd)](#macos-launchd)
+    - [Любая ОС без менеджера служб](#любая-ос-без-менеджера-служб)
+  - [Применение изменений конфига](#применение-изменений-конфига)
+  - [Команды и проверка работоспособности](#команды-и-проверка-работоспособности)
+  - [Устранение неполадок](#устранение-неполадок)
+- [Конфигурация](#конфигурация)
+  - [Основы](#основы)
+  - [Примеры](#примеры)
+  - [Сущности](#сущности)
+  - [Скрытие приватных репозиториев и хостов](#скрытие-приватных-репозиториев-и-хостов)
+  - [Скрытие имён и названий компаний](#скрытие-имён-и-названий-компаний)
+  - [JSON-запросы](#json-запросы)
+  - [Несколько конфигураций в одном файле](#несколько-конфигураций-в-одном-файле)
+  - [Прокси и VPN](#прокси-и-vpn)
+    - [Windows](#windows-4)
+    - [Linux и macOS](#linux-и-macos-3)
+  - [Логи и аудит](#логи-и-аудит)
+  - [Ограничения по размеру и времени](#ограничения-по-размеру-и-времени)
+  - [Ошибки](#ошибки)
+- [Удаление](#удаление)
+  - [Windows](#windows-5)
+    - [Установщик](#установщик)
+    - [Скрипт PowerShell](#скрипт-powershell-1)
+    - [Zip или Go (вручную)](#zip-или-go-вручную)
+  - [Linux и macOS](#linux-и-macos-4)
+    - [Скрипт](#скрипт-1)
+    - [Вручную](#вручную)
+    - [Удаление фоновой службы](#удаление-фоновой-службы)
+  - [Go (любая ОС)](#go-любая-ос-2)
+  - [Файлы конфигурации, лога и аудита](#файлы-конфигурации-лога-и-аудита)
+- [Ограничения](#ограничения)
+- [Разработка](#разработка)
+  - [Инструменты и тесты](#инструменты-и-тесты)
+  - [Релизы и версии](#релизы-и-версии)
+  - [Добавление сущности (код на Go)](#добавление-сущности-код-на-go)
+
+## Установка
+
+### Windows
+
+#### Установщик (setup.exe)
+
+Релизы - на [странице GitHub](https://github.com/dv-proj/ailter/releases). Платформы: Linux, macOS и Windows, каждая для `amd64` и `arm64`. Контрольные суммы - в `SHA256SUMS.txt` релиза.
+
+Скачайте `ailter_<версия>_windows_<arch>_setup.exe` (`amd64` или `arm64`) и запустите. Установка на пользователя (права администратора не нужны) в `%LOCALAPPDATA%\Programs\ailter`; установщик может добавить папку в PATH пользователя и, по желанию, запускать `ailter` при входе (то же, что `ailter install -now`). Для обновления запустите новый установщик (он сначала останавливает задачу входа, поэтому отметьте «Запускать ailter при входе» заново). Удаление - Параметры → Приложения → ailter; убирает и задачу, и запись в PATH.
+
+#### Скрипт PowerShell
+
+То же без окна установщика: скачивает zip для вашей архитектуры, проверяет контрольную сумму, распаковывает в `%LOCALAPPDATA%\ailter` и добавляет папку в PATH пользователя (права администратора не нужны):
+
+```powershell
+irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | iex
+```
+
+Переменные: `AILTER_VERSION` (по умолчанию последняя), `AILTER_INSTALL_DIR` (по умолчанию `%LOCALAPPDATA%\ailter`), `AILTER_AUTOSTART=1` - дополнительно выполнить `ailter install -now` (запуск при входе), например `$env:AILTER_AUTOSTART = 1` перед командой, и `AILTER_NO_PATH=1` - не трогать PATH пользователя (действует и для `uninstall.ps1`). Для обновления запустите снова; скрипт удаляет задачу запуска при входе, поэтому снова задайте `AILTER_AUTOSTART=1` (или потом выполните `ailter install -now`), если она используется.
+
+#### Архив zip
+
+Скачайте `ailter_<версия>_windows_<arch>.zip` со страницы релизов.
+
+```powershell
+Expand-Archive -Force ailter_<версия>_windows_amd64.zip -DestinationPath $env:LOCALAPPDATA\ailter
+$env:Path += ";$env:LOCALAPPDATA\ailter"      # для текущего сеанса; добавьте папку в PATH пользователя навсегда
+ailter help
+ailter install -now                         # по желанию: запуск при входе, см. «Работа в фоне»
+```
+
+### Linux и macOS
+
+#### Скрипт
+
+Ставит последний релиз в `~/.local/bin`, предварительно проверив контрольную сумму:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.sh | sh
+```
+
+Переменные: `AILTER_VERSION` (например `1.2.0`, по умолчанию последняя), `AILTER_INSTALL_DIR` (по умолчанию `~/.local/bin`). Если каталога нет в `PATH`, скрипт об этом скажет.
+
+#### Архив (tar.gz)
+
+`ailter_<версия>_<os>_<arch>.tar.gz`; `<os>` - `linux` или `darwin`.
+
+```bash
+tar -xzf ailter_<версия>_linux_amd64.tar.gz
+sudo install ailter /usr/local/bin/        # или любой каталог из PATH
+ailter help
+```
+
+- Linux: берите архив `linux`. Больше ничего не нужно.
+- macOS: берите архив `darwin` (`arm64` для Apple silicon, `amd64` для Intel). Если вы скачали его в браузере, macOS может отказаться запускать файл. Один раз снимите флаг карантина: `xattr -d com.apple.quarantine ailter`. Файлам, полученным через `curl` или скрипт установки, это не нужно.
+
+### Go (любая ОС)
+
+Нужен Go 1.24 или новее. Одна команда ставит последнюю версию из репозитория (`@main` - ветка; тег релиза, например `@v0.5.1`, фиксирует версию).
+
+#### Linux и macOS
+
+```bash
+go install github.com/dv-proj/ailter/cmd/ailter@main   # ставит в $(go env GOPATH)/bin, обычно ~/go/bin
+export PATH="$PATH:$(go env GOPATH)/bin"    # добавьте в ~/.profile или ~/.zshrc один раз
+ailter help
+```
+
+#### Windows
+
+```powershell
+go install github.com/dv-proj/ailter/cmd/ailter@main   # ставит в %USERPROFILE%\go\bin
+$env:Path += ";$(go env GOPATH)\bin"         # для текущего сеанса; добавьте в PATH пользователя навсегда
+ailter help
+ailter install -now                      # по желанию: запуск при входе, см. «Работа в фоне»
+```
+
+#### Из локальной копии
+
+```bash
+git clone https://github.com/dv-proj/ailter.git && cd ailter && go install ./cmd/ailter
+```
+
+### Обновление
+
+| Как установлено | Обновление |
+|---|---|
+| Установщик Windows | запустите новый установщик; отметьте «Запускать ailter при входе» заново |
+| Скрипт PowerShell | выполните команду `install.ps1` ещё раз (с `AILTER_AUTOSTART=1`, если используете запуск при входе: скрипт удаляет задачу) |
+| Zip для Windows | распакуйте новый zip поверх старых файлов через `Expand-Archive -Force` (сначала остановите запущенный `ailter`) |
+| Скрипт Linux / macOS | выполните команду `install.sh` ещё раз |
+| Архив Linux / macOS | распакуйте новый архив и снова выполните `sudo install` |
+| `go install` | выполните ту же команду `go install` ещё раз |
+
+Горячей перезагрузки нет: после обновления или смены конфига перезапустите фоновый экземпляр (см. [Работа в фоне](#работа-в-фоне)).
+
+### Проверка установки
+
+```bash
+ailter help
+ailter check-config                  # проверяет значения по умолчанию; добавьте -config file.json для своего файла
+```
+
+## Использование
+
+### Запуск на переднем плане
+
+Прокси работает в терминале, пока вы не нажмёте Ctrl+C. Укажите клиенту `http://127.0.0.1:8787/api/anthropic` вместо `https://api.z.ai/api/anthropic` (путь сохраняется, заменяется только хост). Один процесс обслуживает все конфигурации файла, поэтому несколько провайдеров могут работать в одном процессе (см. [Несколько конфигураций в одном файле](#несколько-конфигураций-в-одном-файле)); при запуске только флагами используйте по экземпляру на провайдера, на разных портах.
+
+#### Windows
+
+```powershell
+ailter -upstream https://api.z.ai
+```
+
+#### Linux и macOS
+
+```bash
+ailter -upstream https://api.z.ai
+```
+
+#### Go (любая ОС)
+
+Без установки, из локальной копии репозитория:
+
+```bash
+go run ./cmd/ailter -upstream https://api.z.ai
+```
+
+#### Сначала пробный запуск
+
+Сначала измерьте ложные срабатывания на реальном трафике, ничего не меняя в отправляемых данных. В режиме `dry_run` пересылается исходное тело; лог и файл аудита показывают, что было бы вырезано или заблокировано.
+
+```bash
+AILTER_MODE=dry_run ailter -config ~/.config/ailter/config.json      # Linux и macOS
+```
+
+```powershell
+$env:AILTER_MODE = "dry_run"; ailter -config $env:APPDATA\ailter\config.json   # Windows
+```
+
+### Подключение агентов
+
+Агенту нужен только другой базовый URL; API-ключ остаётся в агенте и передаётся без изменений. Задайте по одной конфигурации на каждый upstream (в одном файле или по экземпляру на upstream при запуске флагами), затем укажите агенту базовый URL `http://127.0.0.1:<port>` плюс обычный путь.
+
+| Агент / клиент | Upstream (`-upstream`) | Настройка |
+|---|---|---|
+| Claude Code (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` |
+| Claude Code через Z.ai (GLM) | `https://api.z.ai` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787/api/anthropic` |
+| Codex CLI, OpenAI SDK | `https://api.openai.com` | `OPENAI_BASE_URL=http://127.0.0.1:8788/v1` |
+| Aider (OpenAI) | `https://api.openai.com` | `OPENAI_API_BASE=http://127.0.0.1:8788/v1` |
+| Aider (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_API_BASE=http://127.0.0.1:8787` |
+| OpenCode, Cline, Continue, Roo | любой | поле «Base URL» провайдера в настройках или конфиг-файле |
+| curl, скрипты | любой | тот же URL вместо хоста провайдера |
+
+```bash
+# terminal 1: Anthropic upstream
+ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8787
+# terminal 2: OpenAI upstream (a second instance)
+ailter -upstream https://api.openai.com -listen 127.0.0.1:8788
+
+# terminal 3: run the agent through the proxy
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
+OPENAI_BASE_URL=http://127.0.0.1:8788/v1 codex
+```
+
+Сначала проверьте новую конфигурацию с `AILTER_MODE=dry_run`, затем посмотрите лог или файл аудита. Агенты, которые отправляют запросы через собственное облако (например, IDE-ассистенты с бэкендом вендора), таким способом отфильтровать нельзя: прокси видит только тот трафик, который идёт через него.
+
+### Работа в фоне
+
+`ailter serve -config <файл>` работает в любой ОС. Встроенные команды службы есть только в Windows. В Linux и macOS небольшой файл службы пишется вручную. Одна служба обслуживает все конфигурации файла (по порту на каждую), поэтому для нескольких upstream нужны один файл и одна служба, см. «Несколько конфигураций в одном файле».
+
+#### Windows
+
+```
+ailter install [-config f] [-log f] [-now]   # register a Task Scheduler task "ailter"
+ailter status [-config f]                    # installed / running / health check
+ailter uninstall                             # stop and remove the task
+```
+
+`install` не требует прав администратора: он создаёт задачу для текущего пользователя, которая запускает `ailter serve` скрыто при **входе в систему** (а не при загрузке), перезапускает его после сбоя и не имеет ограничения по времени. Используйте `-now`, чтобы запустить сразу. Запускайте команду из окончательного расположения `ailter.exe`; если файл позже переместить, нужно снова выполнить `install`.
+
+- Конфиг: `%APPDATA%\ailter\config.json`; создаётся только если отсутствует (с `{"default":{"log":{"path":"<файл лога>"}}}`, остальное по умолчанию), никогда не перезаписывается. `upstream` и остальное задайте там. Если в существующем конфиге нет `log.path`, `install` выводит подсказку добавить его.
+- Лог: `%LOCALAPPDATA%\ailter\ailter.log` (`-log` меняет путь; он записывается как `log.path` в новый конфиг). Ротация по размеру: 10 МБ, хранится 3 старых файла (`ailter.log.1` ... `.3`); см. `log.max_mb` и `log.keep`.
+- После этого направьте агентов на `http://127.0.0.1:8787` (плюс обычный путь), см. таблицу выше. `status` показывает, существует ли задача и запущена ли она, и опрашивает `/_ailter/health`.
+- В других системах эти команды выводят «install is only supported on Windows».
+
+#### Linux (systemd)
+
+Пользовательская служба systemd запускает `ailter` при входе и перезапускает после сбоя. Сначала создайте конфиг (`~/.config/ailter/config.json`, с `upstream` и остальным), затем создайте `~/.config/systemd/user/ailter.service`:
+
+```ini
+[Unit]
+Description=ailter filtering proxy
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/ailter serve -config %h/.config/ailter/config.json
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+`%h` - ваш домашний каталог. systemd нужен абсолютный путь к бинарнику. Если `ailter` лежит в другом месте (например, `~/go/bin/ailter` после `go install`), измените `ExecStart`.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now ailter      # запустить сейчас и при каждом входе
+systemctl --user status ailter
+journalctl --user -u ailter -f            # следить за логом
+systemctl --user restart ailter           # после смены конфига (горячей перезагрузки нет)
+```
+
+Служба стартует при входе. Чтобы она стартовала при загрузке без входа, один раз выполните `loginctl enable-linger "$USER"`.
+
+Без `log.path` лог идёт в stderr, который собирает journald. Если задан `log.path` (например, `~/.local/state/ailter/ailter.log`), лог пишется в этот файл.
+
+#### macOS (launchd)
+
+Пользовательский агент launchd запускает `ailter` при входе и держит его запущенным. Сначала создайте конфиг (`~/.config/ailter/config.json`), затем создайте `~/Library/LaunchAgents/io.github.dv-proj.ailter.plist`. launchd не раскрывает `~` и `$HOME`: везде замените `/Users/YOU` на свой настоящий домашний путь.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.github.dv-proj.ailter</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/.local/bin/ailter</string>
+    <string>serve</string>
+    <string>-config</string>
+    <string>/Users/YOU/.config/ailter/config.json</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/Library/Logs/ailter.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/Library/Logs/ailter.log</string>
+</dict>
+</plist>
+```
+
+Если бинарник лежит в другом месте (например, `/Users/YOU/go/bin/ailter`), измените первую строку в `ProgramArguments`.
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.dv-proj.ailter.plist   # load and start
+launchctl print gui/$(id -u)/io.github.dv-proj.ailter                                    # state
+launchctl kickstart -k gui/$(id -u)/io.github.dv-proj.ailter                             # restart after a config change
+launchctl bootout gui/$(id -u)/io.github.dv-proj.ailter                                  # stop and unload
+```
+
+Агент стартует при входе. Лог - `~/Library/Logs/ailter.log`. Если в конфиге задан `log.path`, лог идёт туда, а файлы из plist ловят только вывод при сбоях.
+
+#### Любая ОС без менеджера служб
+
+Запустите в фоне из оболочки и задайте `log.path`, потому что stderr никто не собирает:
+
+```bash
+nohup ailter serve -config ~/.config/ailter/config.json >/dev/null 2>&1 &
+```
+
+Чтобы запускать при входе, добавьте эту строку в профиль оболочки (`~/.profile` или `~/.zshrc`). Не запускайте вторую копию: порт занят первой.
+
+### Применение изменений конфига
+
+Конфиг читается один раз при старте, горячей перезагрузки нет. После правки проверьте его и перезапустите. Перезапуск затрагивает все конфигурации файла (это один процесс).
+
+1. Проверьте файл. Тогда сломанный конфиг не дойдёт до службы:
+
+   ```
+   ailter serve -check -config <файл>
+   ```
+
+2. Перезапустите:
+
+   | Где запущено | Перезапуск |
+   |---|---|
+   | Windows, Планировщик заданий | `schtasks /End /TN ailter`, затем `schtasks /Run /TN ailter` |
+   | Linux, systemd | `systemctl --user restart ailter` (после правки `ailter.service` сначала выполните `systemctl --user daemon-reload`) |
+   | macOS, launchd | `launchctl kickstart -k gui/$(id -u)/io.github.dv-proj.ailter` |
+   | Любая ОС, запуск вручную или через `nohup` | остановите процесс (Ctrl+C или `pkill -x ailter`) и запустите снова |
+
+   В Windows не используйте `ailter install -now` для перезапуска: он заново регистрирует задачу, но не останавливает работающий экземпляр.
+
+3. Убедитесь, что служба работает: `ailter status` (Windows), `systemctl --user status ailter` (Linux), `curl http://127.0.0.1:8787/_ailter/health` (любая ОС, подставьте свой `listen`). `ailter serve -explain` показывает, откуда взято каждое значение.
+
+Необязательно в Linux: добавьте `ExecStartPre=%h/.local/bin/ailter serve -check -config %h/.config/ailter/config.json` в секцию `[Service]`, тогда systemd не запустит службу с неверным конфигом.
+
+### Команды и проверка работоспособности
+
+```
+ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+ailter scan [-config f] [-name n] [-json] [-show] < input    # redacted text to stdout, findings table to stderr
+ailter check-config [-config f] [-name n]                    # validate; print the effective config with defaults
+ailter version                                               # the version (also -version)
+```
+
+- `scan` выводит `entity  label  line:col  len  action` для каждой находки. `-show` добавляет исходное значение (вывод только для локального использования, для настройки). `-json` обрабатывает вход как тело запроса.
+- Коды возврата: 0 - успех, 1 - ошибка выполнения, 2 - ошибка конфигурации, 3 (только `scan`) - что-то было бы заблокировано.
+- Без подкоманды программа запускает `serve`.
+- `-check` проверяет конфиг вместе с флагами и переменными окружения так же, как `serve` при старте (включая регулярные выражения и блок `network`), печатает `config ok` и завершается с кодом 0, либо с кодом 2 и именем поля. Порт не открывается, файлы лога и аудита не создаются. Используйте перед перезапуском или как `ExecStartPre` в службе.
+- `GET /_ailter/health` возвращает `200 {"status":"ok"}` и никогда не пересылается дальше.
+
+### Устранение неполадок
+
+- Проверить, что работает: откройте `http://127.0.0.1:8787/_ailter/health` (или выполните `curl`). Должен прийти ответ `200 {"status":"ok"}`. В Windows то же делает `ailter status`.
+- Порт занят: другой процесс (часто второй `ailter`) держит `127.0.0.1:8787`. Остановите его или задайте другой `listen` (`-listen`).
+- Код возврата 2 при старте: ошибка конфигурации. В сообщении указано поле (неизвестное поле или недопустимое значение). Выполните `ailter serve -check -config <файл>` (проверяет все конфигурации файла).
+- `403` с `ailter_blocked`: сработал модуль с действием `block`. В сообщении указаны сущность и JSON-путь, но не значение. Используйте `AILTER_MODE=dry_run`, чтобы увидеть находки, или измените действие модуля или список `allow`.
+- `502` на каждый запрос при заданном `network.bind`: интерфейс отсутствует или опущен. Так и должен работать kill switch. Поднимите интерфейс или уберите `bind`.
+- Где лог: Windows - `%LOCALAPPDATA%\ailter\ailter.log` после `ailter install`. Linux с systemd - `journalctl --user -u ailter` или файл `log.path`. macOS - `~/Library/Logs/ailter.log` или файл `log.path`. В терминале - stderr.
+- Изменения в конфиге не действуют: горячей перезагрузки нет. Перезапустите процесс или службу.
+
+## Конфигурация
+
+### Основы
+
+Приоритет: флаг > переменная окружения > конфиг-файл > встроенные значения по умолчанию. Файл берётся из `-config` или `AILTER_CONFIG`; без него используются значения по умолчанию. Неизвестные поля и любое недопустимое значение останавливают процесс с кодом 2 и сообщением с именем поля.
+
+Файл - JSON-объект, ключи которого являются именами конфигураций, а значения содержат поля конфигурации (примеры ниже). Зарезервированный ключ `_default` хранит значения, общие для всех, см. «Несколько конфигураций в одном файле». Поля ниже относятся к одной конфигурации.
+
+| Флаг | Env | Поле конфига |
+|---|---|---|
+| `-config` | `AILTER_CONFIG` | - |
+| `-listen` | `AILTER_LISTEN` | `listen` |
+| `-upstream` | `AILTER_UPSTREAM` | `upstream` |
+| `-mode` | `AILTER_MODE` | `mode` |
+| `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
+
+Расположение конфиг-файла (у программы нет фиксированного пути по умолчанию, передавайте его через `-config`; здесь указаны места, которые использует документация):
+
+| ОС | Конфиг-файл |
+|---|---|
+| Windows | `%APPDATA%\ailter\config.json` (создаётся `ailter install`, если отсутствует) |
+| Linux, macOS | `~/.config/ailter/config.json` (соглашение, создайте сами) |
+
+### Примеры
+
+Минимальный:
+
+```json
+{"default": {"upstream": "https://api.z.ai", "modules": {"token": "block"}}}
+```
+
+Типичный:
+
+```json
+{
+  "default": {
+    "listen": "127.0.0.1:8787",
+    "upstream": "https://api.z.ai",
+    "allow": ["support@mycompany.com", "re:^\\+7 ?800"],
+    "exclude": ["uuid", "hex_hash", "semver"],
+    "modules": {
+      "phone": {"action": "redact", "params": {"min_digits": 7}},
+      "token": {"action": "block", "params": {"min_entropy": 3.2}},
+      "ip": "off",
+      "ru_inn": {"action": "redact", "params": {"require_context": false}}
+    },
+    "custom": [
+      {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
+      {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
+    ],
+    "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true}
+  }
+}
+```
+
+Выполните `ailter check-config -config file.json`, чтобы увидеть все поля, включая значения по умолчанию для неуказанных модулей и их параметры. Справочник по полям, параметрам и значениям по умолчанию - в разделах 4 и 5.1 спецификации ([docs/SPEC.md](docs/SPEC.md)); параметры `module_host` (`hosts`, `except`) и команды `install`, `uninstall`, `status` описаны только в этом README.
+
+Неуказанные сущности **включены** со значениями по умолчанию из каталога; `"name": "off"` выключает сущность.
+
+### Сущности
+
+| Имя | Метка | Приоритет | Что обнаруживает |
+|---|---|---|---|
+| `private_key` | PRIVATE_KEY | 100 | приватные ключи PEM (без строки END: до конца строки) |
+| `url_creds` | CREDS | 95 | `user:pass` в `scheme://user:pass@host` |
+| `token` | TOKEN | 90 / 10 | известные форматы API-ключей, секреты вида `key=value`, `Bearer`/`Basic`, секретные ключи JSON; общие шаблоны длинных последовательностей с приоритетом 10 |
+| custom | upper(name) | 85 | литералы и регулярные выражения из `custom` |
+| `email` | EMAIL | 80 | адреса электронной почты |
+| `iban` | IBAN | 75 | IBAN с проверкой mod-97 |
+| `card` | CARD | 70 | 13-19 цифр с проверкой Luhn |
+| `module_host` | HOST | 65 | приватные хосты из `hosts` (домен + поддомены, `*.tld`); ничего не находит, пока не задан `hosts` |
+| `ru_passport`, `ru_snils`, `ru_inn` | PASSPORT, SNILS, INN | 60 | российские документы с контрольной суммой и контекстными словами |
+| `ip` | IP | 55 | публичные IPv4/IPv6 (частные, loopback и документационные диапазоны сохраняются) |
+| `phone` | PHONE | 20 | любая последовательность из 6+ цифр с разделителями (агрессивно: даты тоже подходят) |
+
+Пересечения разрешаются по приоритету; непокрытый остаток проигравшего совпадения сканируется заново. Исключения (`uuid`, `hex_hash` по умолчанию; `iso_date`, `semver` опционально) и списки allow защищают свой фрагмент от детекторов с меньшим приоритетом. Имена, адреса и названия компаний автоматически не обнаруживаются: используйте литералы `custom`.
+
+Действия: `redact` (заменить плейсхолдером вроде `[PHONE_1]`, в ответе восстановить), `block` (отклонить запрос с кодом 403), `off`.
+
+### Скрытие приватных репозиториев и хостов
+
+`module_host` скрывает имена приватных хостов в импортах и манифестах (`go.mod`, `package.json`, `requirements.txt`, `pom.xml`, `.npmrc`, git remotes). Заменяется только хост, путь остаётся, так что модель по-прежнему видит, какие пакеты лежат вместе. Один и тот же хост в пределах запроса всегда получает один и тот же плейсхолдер, а оригинал восстанавливается в ответах (включая аргументы вызовов инструментов), поэтому правки `go.mod` продолжают работать.
+
+```json
+{
+  "default": {
+    "modules": {
+      "module_host": {"params": {
+        "hosts": ["my-secret-place.xyz", "*.corp"],
+        "except": ["pub.corp"]
+      }}
+    }
+  }
+}
+```
+
+| Запись | Что скрывает |
+|---|---|
+| `"example.com"` или `"*.example.com"` | `example.com` и все поддомены |
+| `"*.xyz"` | все хосты в домене верхнего уровня `.xyz` |
+| `except` | хосты (и их поддомены), которые остаются видимыми |
+
+Голое имя без точки отклоняется; для целого домена верхнего уровня пишите `*.tld`. Wildcard-TLD скрывает и публичные хосты в этой зоне, поэтому те, что нужно оставить, перечислите в `except`. Хосты сопоставляются без учёта регистра; другой регистр получает свой плейсхолдер.
+
+```
+module gitlab.my-secret-place.xyz/team/app   ->   module [HOST_1]/team/app
+GOPRIVATE=*.my-secret-place.xyz              ->   GOPRIVATE=*.[HOST_2]
+```
+
+Поддерживаются только ASCII-имена хостов (punycode). Для имён без домена, например просто каталога `my-secret-place`, нужен литерал `custom`.
+
+### Скрытие имён и названий компаний
+
+Имена, адреса и названия компаний автоматически не определяются. Добавьте их в `custom`: `literals` ищут точный текст (пробел в литерале совпадает и с переводом строки, несколькими пробелами и неразрывным пробелом), `patterns` - регулярные выражения (RE2).
+
+```json
+{
+  "default": {
+    "custom": [
+      {"name": "company", "label": "COMPANY", "literals": ["Acme Corp", "ООО Ромашка"]},
+      {"name": "author", "label": "AUTHOR", "literals": ["Иван Петров"], "patterns": ["Петров(?:а|у|ым|е)?"]}
+    ]
+  }
+}
+```
+
+- Это работает для любого текста в теле запроса, в том числе для содержимого файлов `.md` и `.txt`, которые агент прочитал и отправил. Файлы на диске не меняются, а в ответах оригиналы восстанавливаются.
+- Литералы по умолчанию не учитывают регистр (`case_sensitive`: `false`), но совпадают только с точной формой слова. Для склонений и других форм добавьте `pattern`, как `Петров(?:а|у|ым|е)?` выше.
+- В шаблонах используйте незахватывающую группу `(?:...)`. С захватывающей группой `(...)` заменяется только группа, а не всё совпадение.
+- `\b` в RE2 знает только ASCII-буквы, поэтому рядом с кириллицей не работает. Не опирайтесь на него.
+- `"action": "block"` отклоняет запрос с таким значением (403), а не заменяет его.
+- Проверьте на своём тексте: `ailter scan -config <файл> -show < notes.md` (добавьте `-name <имя>`, если в файле несколько конфигураций). Таблица покажет, что будет найдено.
+
+### JSON-запросы
+
+Строки сканируются по одной по следующим правилам: значения под ключами из `json.skip_keys` на любом уровне вложенности (`model`, `role`, `type`, `id`, `tool_use_id`, ...) и base64/data-URI блобы не затрагиваются; значения под секретными ключами (`password`, `apiKey`, `authorization`, ...) вырезаются целиком, даже если похожи на base64; целые числа JSON из 10 и более цифр (ИНН, телефон, карта) тоже сканируются и при замене становятся строками; JSON, встроенный в строки (OpenAI `function.arguments`), разбирается и сканируется. `thinking` и `signature` непрозрачны: отправляются и показываются без изменений, никогда не восстанавливаются.
+
+### Несколько конфигураций в одном файле
+
+Один файл может описывать несколько прокси (например, по одному на каждый upstream). Каждый ключ верхнего уровня - имя конфигурации, а зарезервированный ключ `_default` хранит значения, общие для всех. В каждой конфигурации одни и те же поля (см. «Основы»). В файле нужна хотя бы одна конфигурация кроме `_default`, а имя соответствует `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. Пример:
+
+```json
+{
+  "zai":    {"listen": "127.0.0.1:8787", "modules": {"token": "block"}},
+  "openai": {"listen": "127.0.0.1:8788", "upstream": "https://api.openai.com"},
+  "_default": {"upstream": "https://api.z.ai", "max_body_mb": 8, "log": {"path": "/home/me/.local/state/ailter/ailter.log"}}
+}
+```
+
+- Приоритет от меньшего к большему: значения по умолчанию из кода, `_default`, собственные ключи конфигурации, переменные окружения, флаги.
+- Объекты сливаются по ключам (`modules.token` из `_default` и `modules.phone` из конфигурации действуют вместе). Скаляры и массивы заменяются целиком. Модуль, записанный строкой, и модуль-объект заменяют друг друга.
+- `ailter serve` запускает все конфигурации в одном процессе, по одному порту на каждую. Значения `listen` должны различаться. `-name zai` запускает только эту конфигурацию. Флаги и переменные окружения действуют на каждую запущенную конфигурацию, поэтому применяйте их вместе с `-name`.
+- `scan` и `check-config` работают с одной конфигурацией: если в файле их несколько, укажите `-name`. `status` проверяет работоспособность каждой конфигурации файла.
+- `ailter serve -explain` печатает каждое итоговое значение и его происхождение: `source code` (значение по умолчанию из кода), `_default`, имя конфигурации, `env NAME` или `flag -name`. Заодно проверяет конфиг, как `-check`.
+
+```
+ailter serve -explain -config config.json -name zai
+```
+```
+[zai]
+...
+cache_mb = 64               (source code)
+...
+listen = "127.0.0.1:8787"   (zai)
+...
+max_body_mb = 8             (_default)
+...
+```
+
+### Прокси и VPN
+
+По умолчанию запросы уходят напрямую (или через `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`, если они заданы). Объект `network` меняет это поведение:
+
+| Поле | По умолчанию | Значение |
+|---|---|---|
+| `network.proxy` | `"env"` | `"env"` - использовать переменные окружения, `"none"` - напрямую, либо URL: `http://`, `https://`, `socks5://`, `socks5h://` (допустимо `user:pass@`; `socks5h` разрешает имена на стороне прокси) |
+| `network.bind` | `""` | имя интерфейса (`tun0`, `wg0`, `Ethernet 2`) или локальный IP. Все исходящие соединения идут через него |
+| `network.ca_file` | `""` | дополнительный PEM-пакет CA для корпоративной TLS-инспекции, добавляется к системным CA |
+| `network.dial_timeout_ms` | `10000` | таймаут подключения, не менее 100 |
+
+HTTP-прокси с логином (в лог пишется предупреждение, если прокси не на этой машине и использует обычный `http://`):
+
+```json
+{"default": {"network": {"proxy": "http://user:password@proxy.example.com:3128"}}}
+```
+
+SSH-туннель как SOCKS-прокси: выполните `ssh -D 1080 user@server`, затем
+
+```json
+{"default": {"network": {"proxy": "socks5h://127.0.0.1:1080"}}}
+```
+
+Корпоративный прокси из окружения, с корневым сертификатом компании:
+
+```json
+{"default": {"network": {"proxy": "env", "ca_file": "/etc/ssl/corp-root.pem"}}}
+```
+
+WireGuard или OpenVPN: если VPN маршрутизирует весь трафик, ailter не нуждается в настройках. `bind` нужен для split-туннелей и хостов с несколькими интерфейсами и работает как kill switch: интерфейс ищется при каждом соединении, поэтому переподключение с новым адресом не проблема, но пока интерфейс отсутствует или опущен, запросы завершаются ошибкой 502 и никогда не уходят по обычному маршруту.
+
+```json
+{"default": {"network": {"bind": "wg0"}}}
+```
+
+В публичной сети Wi-Fi используйте VPN, либо прокси по `https://`, либо SSH-туннель; избегайте обычного `http://`-прокси с паролем. Разрешение имени хоста upstream выполняется системным резолвером; `socks5h` или VPN с полным туннелем не выпускают его в локальную сеть.
+
+`ailter check-config` показывает действующий блок `network` с замаскированными учётными данными (`***`).
+
+#### Windows
+
+Используйте имя адаптера из `ipconfig`, например `"bind": "Ethernet 2"`, или IP-адрес адаптера.
+
+#### Linux и macOS
+
+Используйте имя интерфейса из `ip link` (Linux) или `ifconfig` (macOS), например `wg0`, `tun0` или `utun3`, либо IP-адрес интерфейса.
+
+### Логи и аудит
+
+По умолчанию лог идёт в stderr. `log.path` направляет его в файл (режим 0600, родительский каталог создаётся, запись в конец); файл ротируется по размеру: при достижении `log.max_mb` (по умолчанию 10) он сдвигается в `<path>.1`, `.2`, ... до `log.keep` файлов (по умолчанию 3, диапазон 1..20), самый старый удаляется. Если файл не удаётся открыть, прокси завершается с кодом 1.
+
+```json
+{"default": {"log": {"path": "/home/me/.local/state/ailter/ailter.log", "max_mb": 10, "keep": 3}}}
+```
+
+Сообщения и логи содержат имена сущностей и JSON-пути, но никогда не значения. `audit.path` добавляет JSONL-файл аудита (режим 0600, один раз ротируется при `audit.max_mb`); `audit.detail` добавляет по одной записи на находку, а `audit.fingerprint` - 8-hex HMAC на значение (случайный ключ на процесс).
+
+Где лог по умолчанию:
+
+- Windows (после `ailter install`): `%LOCALAPPDATA%\ailter\ailter.log`.
+- Linux со службой systemd выше: journald (`journalctl --user -u ailter`), если не задан `log.path`. Предлагаемый файл: `~/.local/state/ailter/ailter.log`.
+- macOS с plist выше: `~/Library/Logs/ailter.log`, если не задан `log.path`. Предлагаемый файл: `~/.local/state/ailter/ailter.log`.
+- Запуск на переднем плане в любой ОС: терминал (stderr).
+
+### Ограничения по размеру и времени
+
+| Поле | По умолчанию | Значение |
+|---|---|---|
+| `max_body_mb` | `64` | максимальный размер тела запроса, 1..1024 МБ; больший отклоняется с кодом 413, ничего не пересылается. Это же предел для восстановления JSON-ответа (больший ответ пропускается без восстановления, в лог пишется предупреждение) |
+| `scan_timeout_ms` | `3000` | время на сканирование одного запроса, не меньше 100; при превышении запрос отклоняется с кодом 503 |
+| `cache_mb` | `64` | кэш результатов сканирования; `0` отключает его |
+| `json.embedded_depth` | `3` | глубина разбора JSON внутри строк, 0..5 |
+
+```json
+{"default": {"max_body_mb": 128, "scan_timeout_ms": 5000}}
+```
+
+### Ошибки
+
+Запросы работают по принципу fail-closed: блокировка, таймаут сканирования (503), паника в модуле (500), сжатое, multipart или не-UTF-8 тело (415) либо слишком большое тело (413) возвращают Anthropic/OpenAI-совместимую ошибку, и ничего не пересылается:
+
+```json
+{"type":"error","error":{"type":"ailter_blocked","message":"ailter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
+```
+
+## Удаление
+
+### Windows
+
+#### Установщик
+
+Параметры → Приложения → ailter → Удалить (убирает файлы, задачу входа и запись в PATH).
+
+#### Скрипт PowerShell
+
+Подходит и для zip, распакованного в папку по умолчанию:
+
+```powershell
+irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.ps1 | iex
+```
+
+Выполняет `ailter uninstall` (убирает задачу входа), удаляет `%LOCALAPPDATA%\ailter` (каталог меняется через `AILTER_INSTALL_DIR`; лог по умолчанию лежит там же) и убирает папку из PATH пользователя. Для нестандартного `AILTER_INSTALL_DIR` удаляются только `ailter.exe` и `ailter.log*`; если в папке есть другие файлы, она (и запись в PATH) остаётся. Конфиг в `%APPDATA%\ailter` остаётся.
+
+#### Zip или Go (вручную)
+
+Zip в другом месте или `go install`. В PowerShell:
+
+```powershell
+ailter uninstall                                # остановить и удалить задачу планировщика
+Remove-Item -Recurse $env:LOCALAPPDATA\ailter   # исполняемый файл (установка из zip) и лог по умолчанию
+Remove-Item -Recurse $env:APPDATA\ailter        # конфиг, по желанию
+Remove-Item "$(go env GOPATH)\bin\ailter.exe"  # только если ставили через go install
+```
+
+Если добавляли папку в PATH пользователя, уберите её оттуда.
+
+### Linux и macOS
+
+#### Скрипт
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.sh | sh
+```
+
+Удаляет `~/.local/bin/ailter` (каталог меняется через `AILTER_INSTALL_DIR`) или, если там нет, `ailter` из `PATH`; для системного каталога выводит команду `sudo rm`.
+
+#### Вручную
+
+`sudo rm /usr/local/bin/ailter` после ручной установки архива или `rm ~/.local/bin/ailter` после установки скриптом.
+
+#### Удаление фоновой службы
+
+Сделайте это в первую очередь, если создавали файл службы.
+
+Linux (systemd):
+
+```bash
+systemctl --user disable --now ailter
+rm ~/.config/systemd/user/ailter.service
+systemctl --user daemon-reload
+```
+
+macOS (launchd):
+
+```bash
+launchctl bootout gui/$(id -u)/io.github.dv-proj.ailter
+rm ~/Library/LaunchAgents/io.github.dv-proj.ailter.plist
+```
+
+### Go (любая ОС)
+
+`rm "$(go env GOPATH)/bin/ailter"` в Linux и macOS, `Remove-Item "$(go env GOPATH)\bin\ailter.exe"` в Windows.
+
+### Файлы конфигурации, лога и аудита
+
+Удаление не трогает ваши файлы конфигурации, лога и аудита (кроме лога Windows по умолчанию: `uninstall.ps1` удаляет его вместе с папкой). Они там, куда указывают `config`, `log.path` и `audit.path`. Если они не нужны, удалите их вручную:
+
+- Windows: `Remove-Item -Recurse $env:APPDATA\ailter` (конфиг) и `Remove-Item -Recurse $env:LOCALAPPDATA\ailter` (лог по умолчанию).
+- Linux и macOS: `rm -r ~/.config/ailter ~/.local/state/ailter`.
+- Лог службы в macOS: `rm ~/Library/Logs/ailter.log`.
+
+## Ограничения
+
+Заголовки, путь URL и query не сканируются и не изменяются. Нет обнаружения на стороне ответов, нет режима forward/MITM, нет горячей перезагрузки и нет опции fail-open. См. раздел 1 спецификации.
+
+## Разработка
+
+### Инструменты и тесты
+
+Основные команды описаны в `Taskfile.yml` и запускаются через [Task](https://taskfile.dev) (`task --list` показывает все). Установка любым способом:
+
+```bash
+go install github.com/go-task/task/v3/cmd/task@latest   # любая ОС с Go
+brew install go-task/tap/go-task                         # macOS / Linux
+winget install Task.Task                                 # Windows
+sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b ~/.local/bin   # готовый бинарник, Go не нужен
+```
+
+Или скачайте готовый бинарник со [страницы релизов Task](https://github.com/go-task/task/releases).
+
+Удаление Task: `rm "$(go env GOPATH)/bin/task"`, `brew uninstall go-task` или `winget uninstall Task.Task` - в зависимости от способа установки.
+
+```bash
+task test           # go test ./...
+task test:q         # то же, печатает только сбои
+task test:race      # с детектором гонок (как в CI)
+task test:windows   # из WSL: тесты как процессы Windows
+task check          # vet + lint + тесты с -race (что проверяет CI)
+```
+
+Без Task:
+
+```bash
+go vet ./... && go test ./...
+go test ./internal/filter -run xxx -bench .
+```
+
+### Релизы и версии
+
+Версия берётся из git-тега `vX.Y.Z`, а не из имени ветки.
+
+1. При слиянии pull request в `main` workflow `auto-version.yml` выбирает версию и отправляет тег:
+   - тег `vX.Y.Z`, уже стоящий на последнем коммите pull request (или на коммите слияния), используется как есть, новый тег не создаётся;
+   - иначе последний тег повышается по метке pull request: `release:major`, `release:minor`, а по умолчанию растёт номер патча;
+   - метка `release:skip` отключает создание тега.
+2. Отправка тега запускает `release.yml`: тесты, сборка архивов и обоих установщиков Windows, черновик релиза `vX.Y.Z` с `SHA256SUMS.txt`. Черновик публикуется вручную на GitHub; опубликованный релиз больше не изменяется.
+3. Чтобы выпустить релиз вручную, отправьте тег самостоятельно (`git tag v1.2.0 && git push origin v1.2.0`) или запустите workflow «Release» вручную с указанием версии. Повторная отправка того же тега заменяет черновик и его описание.
+
+Бинарники релиза несут тег как версию: `ailter version`. Сборка через `go install ...@vX.Y.Z` показывает то же, локальная сборка показывает `dev`.
+
+Тег отправляется токеном из секрета репозитория `ACTIONS` (персональный токен): теги, отправленные стандартным `GITHUB_TOKEN`, не запускают другие workflow.
+
+### Добавление сущности (код на Go)
+
+Это доработка исходного кода для разработчиков: нужен Go и пересборка `ailter`, это не параметр конфигурации (для своих литералов и шаблонов используйте `custom` в конфиге). Реализуйте `filter.Module` (`Name`, `Find`; опционально `filter.Prefilter`) в `internal/modules/`, затем добавьте `Spec` в каталог в `modules.go` (имя, метка, приоритет, нормализация для списков allow, структура параметров со значениями по умолчанию).

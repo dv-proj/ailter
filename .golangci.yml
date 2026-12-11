@@ -1,0 +1,21 @@
+version: "2"
+linters:
+  settings:
+    errcheck:
+      # Ошибки этих вызовов не обрабатываются осознанно: закрытие/сброс и запись в
+      # лог, stderr или ответ клиента, где восстановить состояние всё равно нельзя.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - io.WriteString
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (io.ReadCloser).Close
+        - (io.WriteCloser).Close
+        - (*text/tabwriter.Writer).Flush
+        - (*compress/gzip.Writer).Write
+        - (*compress/gzip.Writer).Close
+        - (*mime/multipart.Writer).Close
+        - (io.Writer).Write
+        - (*github.com/dv-proj/ailter/internal/audit.Writer).Close

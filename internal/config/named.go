@@ -1,0 +1,302 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// DefaultsKey is the reserved name of the shared section in a named config file.
+const DefaultsKey = "_default"
+
+// LegacyName is the name of the config used when no file is given.
+const LegacyName = "default"
+
+// settingNames are the top-level setting names of a config, to explain the
+// error of a file written without a config name.
+var settingNames = func() map[string]bool {
+	m := map[string]bool{}
+	t := reflect.TypeOf(Config{})
+	for i := 0; i < t.NumField(); i++ {
+		if tag, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); tag != "" && tag != "-" {
+			m[tag] = true
+		}
+	}
+	return m
+}()
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+func parseObject(b []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, errors.New("must be a JSON object")
+	}
+	if dec.More() {
+		return nil, errors.New("trailing data after the JSON object")
+	}
+	return m, nil
+}
+
+func clone(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = clone(e)
+		}
+		return m
+	case []any:
+		s := make([]any, len(x))
+		for i, e := range x {
+			s[i] = clone(e)
+		}
+		return s
+	}
+	return v
+}
+
+// merge lays src over dst: objects merge key by key, everything else
+// (scalars, arrays, an object over a scalar) is replaced.
+func merge(dst, src map[string]any) {
+	for k, v := range src {
+		sm, sok := v.(map[string]any)
+		dm, dok := dst[k].(map[string]any)
+		if sok && dok {
+			merge(dm, sm)
+			continue
+		}
+		dst[k] = clone(v)
+	}
+}
+
+// LoadAll applies defaults, the config file (named configs), the environment
+// and the flags, and returns every selected config, validated. Each top-level
+// key of the file is a config; "_default" holds values shared by all of them.
+// Without a file the defaults form one config named LegacyName.
+func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	path := o.Config
+	if path == "" {
+		path = getenv("AILTER_CONFIG")
+	}
+	type item struct {
+		name     string
+		key, def map[string]any
+	}
+	var items []item
+	named := false
+	if path == "" {
+		items = []item{{name: LegacyName}}
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("config: %v", err)
+		}
+		top, perr := parseObject(b)
+		if perr != nil {
+			return nil, fmt.Errorf("config: %v (file %s)", perr, path)
+		}
+		{
+			named = true
+			var def map[string]any
+			names := make([]string, 0, len(top))
+			for k, v := range top {
+				m, ok := v.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("config: %q must be an object (file %s)", k, path)
+				}
+				if k == DefaultsKey {
+					def = m
+					continue
+				}
+				if !nameRe.MatchString(k) {
+					return nil, fmt.Errorf("config: name %q must match %s (file %s)", k, nameRe, path)
+				}
+				names = append(names, k)
+			}
+			if len(names) == 0 {
+				return nil, fmt.Errorf("config: no configs defined, only %q (file %s)", DefaultsKey, path)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				items = append(items, item{name: n, key: top[n].(map[string]any), def: def})
+			}
+		}
+	}
+	if o.Name != "" {
+		var sel []item
+		for _, it := range items {
+			if it.name == o.Name {
+				sel = append(sel, it)
+			}
+		}
+		if len(sel) == 0 {
+			var have []string
+			for _, it := range items {
+				have = append(have, it.name)
+			}
+			return nil, fmt.Errorf("config: no config named %q (have: %s)", o.Name, strings.Join(have, ", "))
+		}
+		items = sel
+	}
+	var out []*Config
+	for _, it := range items {
+		doc := map[string]any{}
+		if it.def != nil {
+			merge(doc, it.def)
+		}
+		merge(doc, it.key)
+		b, err := json.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+		c := Default()
+		c.name, c.named, c.docKey, c.docDef = it.name, named, it.key, it.def
+		c.over = map[string]string{}
+		fail := func(err error) error {
+			if !named {
+				return err
+			}
+			msg := strings.TrimPrefix(err.Error(), "config: ")
+			if settingNames[it.name] {
+				msg += fmt.Sprintf(" (%q is a setting name: the file must hold named configs, for example {\"default\": {...}})", it.name)
+			}
+			return fmt.Errorf("config %q: %s", it.name, msg)
+		}
+		if len(doc) > 0 {
+			if err := c.decode(b); err != nil {
+				return nil, fail(err)
+			}
+		}
+		set := func(dst *string, env, flag, field, flagName string) {
+			if v := getenv(env); v != "" {
+				*dst = v
+				c.over[field] = "env " + env
+			}
+			if flag != "" {
+				*dst = flag
+				c.over[field] = "flag -" + flagName
+			}
+		}
+		set(&c.Listen, "AILTER_LISTEN", o.Listen, "listen", "listen")
+		set(&c.Upstream, "AILTER_UPSTREAM", o.Upstream, "upstream", "upstream")
+		set(&c.Mode, "AILTER_MODE", o.Mode, "mode", "mode")
+		set(&c.Log.Level, "AILTER_LOG_LEVEL", o.LogLevel, "log.level", "log-level")
+		if err := c.validate(); err != nil {
+			return nil, fail(err)
+		}
+		out = append(out, c)
+	}
+	for i := range out {
+		for j := i + 1; j < len(out); j++ {
+			if out[i].Listen == out[j].Listen {
+				return nil, fmt.Errorf("config: %q and %q listen on the same address %s", out[i].name, out[j].name, out[i].Listen)
+			}
+		}
+	}
+	return out, nil
+}
+
+// Load returns the single selected config. Several configs need Overrides.Name.
+func Load(o Overrides, getenv func(string) string) (*Config, error) {
+	all, err := LoadAll(o, getenv)
+	if err != nil {
+		return nil, err
+	}
+	if len(all) > 1 {
+		var n []string
+		for _, c := range all {
+			n = append(n, c.name)
+		}
+		return nil, fmt.Errorf("config: the file has several configs (%s); pick one with -name", strings.Join(n, ", "))
+	}
+	return all[0], nil
+}
+
+// Name is the config name (the top-level key, or "default" without a file).
+func (c *Config) Name() string { return c.name }
+
+// Named reports whether the config came from a named (multi-config) file.
+func (c *Config) Named() bool { return c.named }
+
+// Value is one effective setting with the place it came from.
+type Value struct {
+	Path   string
+	Value  string // compact JSON
+	Source string // "source code", "_default", the config name, "env X" or "flag -x"
+}
+
+func has(doc map[string]any, path []string) bool {
+	var cur any = doc
+	for i, p := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			// A module given as a plain action string sets only its action.
+			return len(path) >= 2 && path[0] == "modules" && i == 2 && p == "action"
+		}
+		v, ok := m[p]
+		if !ok {
+			return false
+		}
+		cur = v
+	}
+	return true
+}
+
+func (c *Config) source(path []string) string {
+	if s, ok := c.over[strings.Join(path, ".")]; ok {
+		return s
+	}
+	if has(c.docKey, path) {
+		return c.name
+	}
+	if has(c.docDef, path) {
+		return DefaultsKey
+	}
+	return "source code"
+}
+
+// Explain lists every effective setting with its origin.
+func (c *Config) Explain() ([]Value, error) {
+	b, err := c.Effective()
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseObject(b)
+	if err != nil {
+		return nil, err
+	}
+	var out []Value
+	var walk func(path []string, v any)
+	walk = func(path []string, v any) {
+		if m, ok := v.(map[string]any); ok && len(m) > 0 {
+			keys := make([]string, 0, len(m))
+			for k := range m {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(append(append([]string{}, path...), k), m[k])
+			}
+			return
+		}
+		j, _ := json.Marshal(v)
+		out = append(out, Value{Path: strings.Join(path, "."), Value: string(j), Source: c.source(path)})
+	}
+	walk(nil, m)
+	return out, nil
+}

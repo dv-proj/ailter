@@ -1,9 +1,9 @@
 package modules
 
-import "ai-filter/internal/filter"
+import "github.com/dv-proj/ailter/internal/filter"
 
 // Card: 13-19 digit numbers that pass the Luhn check.
-func Card() filter.Module {
+func buildCard(any) (filter.Module, error) {
 	return &regexModule{
 		name: "card",
 		patterns: []pat{p(`\b\d(?:[ -]?\d){12,18}\b`, func(s string) bool {
@@ -24,5 +24,7 @@ func Card() filter.Module {
 			}
 			return sum%10 == 0
 		})},
-	}
+		prefilt: func(t string) bool { return denseDigits(t, 13, 25) },
+		wins:    func(t string) []window { return buildWindows(t, denseAnchors(t, 13, 25), 40) },
+	}, nil
 }

@@ -1,18 +1,24 @@
 name: Release
 
-# Релиз собирается при каждом push в ветку release/<версия>, например release/1.2.0.
-# Результат - ЧЕРНОВИК релиза v<версия> на GitHub; каждый следующий push в ветку пересобирает и заменяет черновик.
+# Версия берется из тега vX.Y.Z. Тег ставит auto-version.yml после слияния PR в main
+# (или вручную: git tag v1.2.0 && git push origin v1.2.0).
+# Результат - ЧЕРНОВИК релиза на GitHub; новый push того же тега пересобирает и заменяет черновик.
 # Опубликовать релиз - вручную на GitHub ("Publish release"); опубликованный релиз workflow больше не трогает.
+# Ручной запуск (workflow_dispatch) собирает выбранную ветку под указанной версией и ставит на нее тег.
 on:
   push:
-    branches:
-      - 'release/**'
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия X.Y.Z для сборки выбранной ветки'
+        required: true
 
 permissions:
   contents: write
 
-# Одна сборка на ветку: новый push отменяет незавершенную
+# Одна сборка на ref (тег или ветку): новый запуск отменяет незавершенный
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
@@ -25,18 +31,18 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - name: Версия из имени ветки
+      - name: Версия из тега или из параметра запуска
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          BRANCH="${GITHUB_REF_NAME}"
-          if [[ "$BRANCH" != release/* ]]; then
-            echo "::error::Релиз собирается только из веток release/*; текущая ветка: $BRANCH"
-            exit 1
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
           fi
-          VERSION="${BRANCH#release/}"
-          VERSION="${VERSION#v}"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Имя ветки должно быть release/X.Y.Z (например release/1.2.0), получено: $BRANCH"
+            echo "::error::Нужна версия X.Y.Z (тег vX.Y.Z или параметр запуска), получено: '$VERSION'"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -49,7 +55,7 @@ jobs:
         run: |
           DRAFT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo none)
           if [[ "$DRAFT" == "false" ]]; then
-            echo "::error::Релиз $TAG уже опубликован; для новой сборки создайте ветку со следующей версией"
+            echo "::error::Релиз $TAG уже опубликован; для новой сборки нужна следующая версия"
             exit 1
           fi
 
@@ -92,12 +98,12 @@ jobs:
         run: |
           mkdir -p dist
           EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "ai-filter${EXT}" ./cmd/ai-filter
-          NAME="ai-filter_${VERSION}_${GOOS}_${GOARCH}"
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "ailter${EXT}" ./cmd/ailter
+          NAME="ailter_${VERSION}_${GOOS}_${GOARCH}"
           if [ "$GOOS" = windows ]; then
-            zip "dist/${NAME}.zip" "ai-filter${EXT}"
+            zip "dist/${NAME}.zip" "ailter${EXT}"
           else
-            tar -czf "dist/${NAME}.tar.gz" ai-filter
+            tar -czf "dist/${NAME}.tar.gz" ailter
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -105,9 +111,49 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  installer:
+    name: Установщик Windows ${{ matrix.goarch }}
+    needs: [prepare, test]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Сборка exe
+        shell: bash
+        env:
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter.exe ./cmd/ailter
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - name: Сборка установщика
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\ailter.exe /DOutDir=..\dist installer\ailter.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-windows-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Черновик релиза
-    needs: [prepare, build]
+    needs: [prepare, build, installer]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -117,7 +163,7 @@ jobs:
           merge-multiple: true
       - name: Контрольные суммы
         run: cd dist && sha256sum * > SHA256SUMS.txt
-      # Тег переставляется на собранный коммит, прежний черновик заменяется новым
+      # Прежний черновик заменяется новым; при ручном запуске тег ставится на собранный коммит
       - name: Тег и черновик релиза
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,6 +174,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release delete "$TAG" --yes
           fi
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$TAG"
-          gh release create "$TAG" dist/* --draft --verify-tag --title "ai-filter $TAG" --generate-notes
+          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
+            git tag -f "$TAG" "$GITHUB_SHA"
+            git push -f origin "refs/tags/$TAG"
+          fi
+          gh release create "$TAG" dist/* --draft --verify-tag --title "ailter $TAG" --generate-notes

@@ -1,0 +1,150 @@
+package modules
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/dv-proj/ailter/internal/filter"
+)
+
+type ruParams struct {
+	RequireContext bool     `json:"require_context"`
+	Context        []string `json:"context"`
+}
+
+func defaultRUParams(kind string) *ruParams {
+	var c []string
+	switch kind {
+	case "passport":
+		c = []string{"паспорт", "passport", "серия"}
+	case "snils":
+		c = []string{"снилс", "snils"}
+	case "inn":
+		c = []string{"инн", "inn"}
+	}
+	return &ruParams{RequireContext: true, Context: c}
+}
+
+// contextBytes is how far before a match a context keyword may end.
+const contextBytes = 40
+
+// ruModule detects a Russian identifier by regex, checksum and context words.
+type ruModule struct {
+	name    string
+	n, span int // the shortest match has n digits within span bytes
+	pat     pat
+	valid   func(digits string) bool
+	ctx     []string
+	need    bool
+}
+
+func newRU(name, expr string, n, span int, valid func(string) bool, a any) (filter.Module, error) {
+	pp := a.(*ruParams)
+	if pp.RequireContext && len(pp.Context) == 0 {
+		return nil, fmt.Errorf("require_context needs a non-empty context list")
+	}
+	m := &ruModule{name: name, n: n, span: span, pat: p(expr, nil), valid: valid, need: pp.RequireContext}
+	for _, c := range pp.Context {
+		if c == "" {
+			return nil, fmt.Errorf("empty context word")
+		}
+		m.ctx = append(m.ctx, strings.ToLower(c))
+	}
+	return m, nil
+}
+
+func (m *ruModule) Name() string { return m.name }
+
+func (m *ruModule) MayMatch(text string) bool { return denseDigits(text, m.n, m.span) }
+
+func (m *ruModule) Find(text string) []filter.Match {
+	var out []filter.Match
+	for _, w := range buildWindows(text, denseAnchors(text, m.n, m.span), m.span+2) {
+		out = append(out, m.find(text, w)...)
+	}
+	return out
+}
+
+// find scans one window; context words are looked up in the whole text.
+func (m *ruModule) find(text string, w window) []filter.Match {
+	var out []filter.Match
+	for _, idx := range m.pat.re.FindAllStringSubmatchIndex(text[w.s:w.e], -1) {
+		s, e := w.s+idx[0], w.s+idx[1]
+		if len(idx) >= 4 && idx[2] >= 0 {
+			s, e = w.s+idx[2], w.s+idx[3]
+		}
+		if m.valid != nil && !m.valid(normDigits(text[s:e])) {
+			continue
+		}
+		if m.need && !m.hasContext(text, s) {
+			continue
+		}
+		out = append(out, filter.Match{Start: s, End: e})
+	}
+	return out
+}
+
+// hasContext looks for a keyword in the contextBytes before start.
+func (m *ruModule) hasContext(text string, start int) bool {
+	from := start - contextBytes
+	if from < 0 {
+		from = 0
+	}
+	for from < start && !utf8.RuneStart(text[from]) {
+		from++
+	}
+	w := strings.ToLower(text[from:start])
+	for _, c := range m.ctx {
+		if strings.Contains(w, c) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildRUPassport(a any) (filter.Module, error) {
+	return newRU("ru_passport", `\b\d{2} ?\d{2} ?\d{6}\b`, 10, 12, nil, a)
+}
+
+func buildRUSnils(a any) (filter.Module, error) {
+	return newRU("ru_snils", `\b\d{3}-?\d{3}-?\d{3}[ -]?\d{2}\b`, 11, 14, validSnils, a)
+}
+
+func buildRUInn(a any) (filter.Module, error) {
+	return newRU("ru_inn", `\b(\d{10}|\d{12})\b`, 10, 10, validINN, a)
+}
+
+func validSnils(d string) bool {
+	if len(d) != 11 {
+		return false
+	}
+	sum := 0
+	for i := 0; i < 9; i++ {
+		sum += int(d[i]-'0') * (9 - i)
+	}
+	ctrl := sum % 101
+	if ctrl == 100 {
+		ctrl = 0
+	}
+	return ctrl == int(d[9]-'0')*10+int(d[10]-'0')
+}
+
+func innDigit(d string, w []int) int {
+	sum := 0
+	for i, k := range w {
+		sum += int(d[i]-'0') * k
+	}
+	return sum % 11 % 10
+}
+
+func validINN(d string) bool {
+	switch len(d) {
+	case 10:
+		return innDigit(d, []int{2, 4, 10, 3, 5, 9, 4, 6, 8}) == int(d[9]-'0')
+	case 12:
+		return innDigit(d, []int{7, 2, 4, 10, 3, 5, 9, 4, 6, 8}) == int(d[10]-'0') &&
+			innDigit(d, []int{3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8}) == int(d[11]-'0')
+	}
+	return false
+}

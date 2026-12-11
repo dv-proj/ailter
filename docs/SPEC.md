@@ -1,0 +1,385 @@
+# ailter: sensitive-data filtering specification
+
+Status: implementation-ready draft. Extends the current code (`cmd/ailter`, `internal/{filter,modules,proxy}`); every existing behaviour not mentioned here stays as it is.
+
+## 1. Goals and non-goals
+
+Goals
+- No sensitive value found by an enabled entity leaves the machine in a request body (enforce mode).
+- The client sees original values in responses (restore), so the tool is transparent for the user.
+- Few false positives in coding-agent traffic (coding-agent style: code, logs, diffs, tool calls).
+- Stdlib only, a single binary, one JSON config file, deterministic output.
+
+Non-goals (with reasons)
+- **Headers, URL path and query are not scanned or changed.** `Authorization`/`x-api-key` must reach upstream unchanged, and LLM APIs carry no user content outside the body. This is documented as a limitation.
+- No response-side detection (the model only sees redacted data; anything new it writes is its own).
+- No forward/MITM proxy mode, one process serves every named config of the file (one listener each, see 4.1), no hot reload (restarting is cheap).
+- No NER: person names, postal addresses and company names are not detected automatically. Use `custom` literals for known names (section 4.3).
+
+## 2. Changes against the current code (summary)
+
+| Area | Now | Spec |
+|---|---|---|
+| Config | `modules: {name: action}` only | string **or** object per module, `custom`, `allow`, `exclude`, `json`, `audit`, limits; unknown fields are an error |
+| Unlisted modules | disabled when `modules` is non-empty | take the catalogue default (section 4) |
+| Overlaps | leftmost-longest, losers dropped | priority-based, losers' uncovered parts re-scanned (section 5) |
+| JSON | every literal scanned, nearest key only | key stack, skip keys, secret keys, base64/data-URI skip, embedded JSON (section 6) |
+| Entities | phone, email, token, card | + private_key, url_creds, iban, ip, ru_inn, ru_snils, ru_passport, custom |
+| Errors | `{"error":{"type":"ailter",...}}` | Anthropic/OpenAI-compatible shape, JSON path of the first block (section 8) |
+| JSON response > 64 MiB | silently truncated by `LimitReader` (bug) | passed through unrestored, warning logged |
+| Logs | counts per module | + request id, outcome, timings; optional JSONL audit; `dry_run` |
+
+## 3. Architecture
+
+```
+cmd/ailter        flags, env, subcommands (serve | scan | check-config)
+internal/config      load, defaults, validation, effective config dump        (new)
+internal/filter      engine, resolution, sessions, JSON walker, restorer, cache
+internal/modules     built-in entities + custom-entity builder + exclusions
+internal/audit       JSONL audit writer, value fingerprints                   (new)
+internal/proxy       HTTP handling, fail-closed wrapper, error responses, health
+```
+
+Contracts (`internal/filter`):
+
+```go
+type Match struct {
+    Start, End int  // half-open byte range
+    Generic    bool // low-confidence template; ranked with the module's generic priority
+}
+type Module interface { Name() string; Find(text string) []Match }
+type Prefilter interface { MayMatch(text string) bool } // optional fast reject, must never give false negatives
+type Action string // "redact" | "block" | "pass" (pass = internal, for allow-listed and excluded spans)
+
+type Rule struct {
+    Mod             Module
+    Label           string // placeholder label, e.g. "PHONE"
+    Action          Action
+    Priority        int // for Match.Generic == false
+    GenericPriority int // for Match.Generic == true
+    Allow           *AllowList
+}
+```
+
+`modules` exposes `Build(name string, params json.RawMessage) (filter.Module, error)` plus a catalogue `Spec{Name, Label, Action, Priority, GenericPriority}` used as defaults. The engine is built once and immutable, so it is safe for concurrent use. A `Session` is per request.
+
+## 4. Configuration
+
+### 4.1 Sources and precedence
+Flag > environment > config file > built-in defaults. The config file comes from `-config` or `AILTER_CONFIG`; without one, the built-in defaults are used. JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config.
+
+| Flag | Env | Config field |
+|---|---|---|
+| `-config` | `AILTER_CONFIG` | - |
+| `-listen` | `AILTER_LISTEN` | `listen` |
+| `-upstream` | `AILTER_UPSTREAM` | `upstream` |
+| `-mode` | `AILTER_MODE` | `mode` |
+| `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
+| `-name` | - | - |
+| `-check` | - | - |
+| `-explain` | - | - |
+
+Named configs. The file is an object of named configs (top-level key = name, value = the fields of 4.2); `_default` holds shared values and is not a config. Without a file the defaults form one config named `default`. Resulting precedence: built-in defaults < `_default` < the config's keys < environment < flags. Objects merge by key; scalars, arrays and string-vs-object module values replace. `serve` runs every config in one process with one listener each (`listen` values must differ); `-name` selects one. `scan` and `check-config` need `-name` when several exist; `status` checks every config. `-explain` is `-check` plus a list of every effective value with its origin (`source code`, `_default`, the config name, `env NAME`, `flag -name`).
+
+### 4.2 Global fields
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `listen` | string | `127.0.0.1:8787` | host must be loopback (`127.0.0.0/8`, `::1`, `localhost`) unless `allow_remote` |
+| `allow_remote` | bool | `false` | an open proxy on a LAN would let others use the client's API key |
+| `upstream` | string (URL) | `https://api.z.ai` | needs a scheme and a host; plain `http` to a non-loopback host logs a warning |
+| `mode` | `enforce`\|`dry_run` | `enforce` | section 9 |
+| `restore` | bool | `true` | restore originals in responses |
+| `placeholder` | string | `[{LABEL}_{N}]` | must contain `{LABEL}` and `{N}`; first and last byte must be ASCII punctuation; at most 16 other bytes |
+| `max_body_mb` | int 1..1024 | `64` | request body limit; also the limit for restoring a JSON response |
+| `scan_timeout_ms` | int ≥100 | `3000` | time budget to scan one request |
+| `cache_mb` | int ≥0 | `64` | scan-result cache (section 11); `0` turns it off |
+| `allow` | []string | `[]` | global allow list, applies to every entity (section 5.2) |
+| `exclude` | []string | `["uuid","hex_hash"]` | built-in exclusions; also available: `iso_date`, `semver` |
+| `json.skip_keys` | []string | see 6.2 | values under these keys are not scanned |
+| `json.secret_keys` | []string | see 6.2 | string values under these keys are redacted as a whole as `token` |
+| `json.skip_base64_min` | int | `256` | `0` turns off skipping base64 blobs |
+| `json.embedded_depth` | int 0..5 | `3` | parse JSON found inside strings |
+| `log.level` | `debug`\|`info`\|`warn`\|`error` | `info` | |
+| `log.format` | `text`\|`json` | `text` | slog handler |
+| `log.path` | string | `""` (stderr) | log to this file only (mode 0600, parent directory created, append); if it cannot be opened the start fails with exit 1 |
+| `log.max_mb` | int >= 1 | `10` | at this size, rotate: `<path>` -> `<path>.1` -> ... -> `<path>.<keep>` |
+| `log.keep` | int 1..20 | `3` | number of rotated files kept; the oldest is dropped |
+| `audit.path` | string | `""` (off) | JSONL file, created with mode 0600 |
+| `audit.detail` | bool | `false` | write one item per finding (entity, path, length) |
+| `audit.fingerprint` | bool | `false` | add an 8-hex HMAC-SHA256 of each value; the key is random per process and never written anywhere |
+| `audit.max_mb` | int | `50` | at this size, rename the file to `<path>.1` (one generation is kept) |
+| `network.proxy` | string | `"env"` | `"env"`: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` of the environment; `"none"`: direct, environment ignored; or a URL with scheme `http`, `https`, `socks5` or `socks5h` (userinfo allowed). Credentials in `http://` to a non-loopback proxy log a warning |
+| `network.bind` | string | `""` (off) | interface name (`tun0`, `wg0`, `Ethernet 2`) or a local IP; section 4.5 |
+| `network.ca_file` | string | `""` | extra PEM CA bundle added to the system pool; must exist and parse at start |
+| `network.dial_timeout_ms` | int ≥100 | `10000` | timeout of one outbound TCP dial (to the upstream or to the proxy) |
+| `modules` | object | `{}` | `name → action` string or the object below; unlisted entities use catalogue defaults |
+| `custom` | []object | `[]` | section 4.3 |
+
+Module object (`modules.<name>`):
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `action` | `redact`\|`block`\|`off` | catalogue | `off`: the module is not registered at all |
+| `priority` | int 1..999 | catalogue | for `token`, sets the known-format priority; generic templates always use 10 |
+| `label` | string `^[A-Z][A-Z0-9_]{0,15}$` | catalogue | unique among enabled entities |
+| `allow` | []string | `[]` | per-entity allow list |
+| `params` | object | `{}` | entity-specific (catalogue); the module validates it, and unknown params are an error |
+
+### 4.3 Custom entities (`custom[]`)
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string `^[a-z][a-z0-9_]{1,30}$` | required | unique, must not be a built-in name |
+| `label` | string | `upper(name)` | |
+| `action` | `redact`\|`block`\|`off` | `redact` | |
+| `priority` | int | `85` | |
+| `literals` | []string | `[]` | combined into one regex of `QuoteMeta` alternatives, longest first; `\b` is added at an end only when the literal starts/ends with a word char |
+| `case_sensitive` | bool | `false` | literals only |
+| `patterns` | []string | `[]` | RE2; if there is a capture group 1, only that group is reported (current `regexModule` rule) |
+| `allow` | []string | `[]` | |
+
+At least one of `literals`/`patterns` is required. A compile error stops startup. A custom regex that matches the empty string is rejected.
+
+### 4.4 Examples
+
+Minimal:
+```json
+{"default": {"upstream": "https://api.z.ai", "modules": {"token": "block"}}}
+```
+
+Typical:
+```json
+{
+  "default": {
+    "listen": "127.0.0.1:8787",
+    "upstream": "https://api.z.ai",
+    "allow": ["support@mycompany.com", "re:^\\+7 ?800"],
+    "exclude": ["uuid", "hex_hash", "semver"],
+    "modules": {
+      "phone": {"action": "redact", "params": {"min_digits": 7}},
+      "token": {"action": "block", "params": {"min_entropy": 3.2}},
+      "ip": "off",
+      "ru_inn": {"action": "redact", "params": {"require_context": false}}
+    },
+    "custom": [
+      {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
+      {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
+    ],
+    "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true}
+  }
+}
+```
+
+### 4.5 Outbound network (`network`)
+
+One `http.Transport` (package `internal/netx`) carries every upstream request. `network` is checked at start, and an invalid value is a config error (exit 2) that names the field. Credentials never appear in errors, logs or `check-config` (shown as `***`).
+
+- Proxy: with `socks5` and `socks5h` the proxy resolves the target host name; with `http`/`https` the proxy gets `CONNECT` for https upstreams.
+- `bind`: every outbound dial (to the upstream, or to the proxy when one is used) uses the bound address as its source. An interface name is looked up on **every** dial, so a VPN reconnect with a new address works. A missing or down interface, or one without a usable address (link-local and, except for a loopback interface, loopback addresses are skipped), fails the dial and the client gets 502: this is a kill switch, there is no fallback to an unbound dial. The address of the same family as the target is preferred. A missing interface at start is only a warning, because the VPN may come up later.
+- The system resolver looks up the upstream host name without binding. To keep name lookups off the physical network, use a `socks5h` proxy or a VPN that routes all traffic.
+
+## 5. Detection and resolution
+
+### 5.1 Entity catalogue
+
+All defaults are `redact` except where stated. "Context" means a case-insensitive keyword that ends at most 40 bytes before the match start.
+
+| Name | Label | Prio | Detection | Validation | Params (default) |
+|---|---|---|---|---|---|
+| `private_key` | PRIVATE_KEY | 100 | `-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----` up to the matching `-----END …-----`; without an END line, up to the end of the string (fail-closed) | - | - |
+| `url_creds` | CREDS | 95 | userinfo in `scheme://user:pass@host` (group 1 = `user:pass`) | password part not empty | - |
+| `token` | TOKEN | 90 / 10 | known formats (5.1.1), key=value, `Bearer`/`Basic` values, JSON secret keys (6.2); generic templates at prio 10 | generic only: entropy, identifier shape (5.4) | `generic` (true), `min_entropy` (3.0), `min_caps_len` (20), `min_mixed_len` (32), `min_alnum_len` (20), `key_min_len` (4) |
+| custom | upper(name) | 85 | section 4.3 | - | - |
+| `email` | EMAIL | 80 | current regex | - | - |
+| `iban` | IBAN | 75 | `\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b` | length 15-34 without spaces, mod-97 = 1 | - |
+| `card` | CARD | 70 | current regex | Luhn, 13-19 digits | - |
+| `ru_passport` | PASSPORT | 60 | `\b\d{2} ?\d{2} ?\d{6}\b` | context `паспорт`, `passport`, `серия` | `require_context` (true), `context` (list) |
+| `ru_snils` | SNILS | 60 | `\b\d{3}-?\d{3}-?\d{3}[ -]?\d{2}\b` | SNILS checksum; context `снилс`, `snils` | same |
+| `ru_inn` | INN | 60 | `\b(\d{10}\|\d{12})\b` | INN checksum (10 or 12); context `инн`, `inn` | same |
+| `ip` | IP | 55 | IPv4 dotted quad; IPv6 candidates `[0-9A-Fa-f:]{3,39}` with ≥2 colons | `netip.ParseAddr`; private, loopback, link-local, unspecified and documentation ranges get `pass` | `skip_private` (true), `v6` (true) |
+| exclusions | - | 50 | `uuid`, `hex_hash` (`\b[0-9a-f]{40}\b`, `\b[0-9a-f]{64}\b`), `iso_date` (`\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?`), `semver` (`\bv\d+\.\d+\.\d+\b`) | - | action `pass` |
+| `phone` | PHONE | 20 | current regex (any 6+ digit run with separators, dates included) | ≥ `min_digits` digits | `min_digits` (6), `max_digits` (0 = no limit) |
+
+Why RU IDs need context: without it, a random 10-digit number passes the INN checksum about once in ten tries, so mobile numbers would get the label INN. Without context, these numbers are still redacted as `phone`, so nothing leaks. They only lose the better label.
+
+Left out on purpose: person names and addresses (no reliable stdlib method; use `custom.literals`), dates of birth (phone already catches dates), MAC addresses, crypto wallets, foreign national IDs (rare for this user base; use `custom.patterns`), UUIDs and git hashes (not sensitive, excluded by default).
+
+#### 5.1.1 Token known formats (priority 90)
+Current list (AWS `AKIA…`, GitHub `gh[pousr]_`, `github_pat_`, `sk-` incl. `sk-ant-`, Slack `xox?-`, JWT, Z.ai `hex32.alnum16`), plus:
+`AIza[0-9A-Za-z_-]{35}` (Google API), `ya29\.[0-9A-Za-z_-]{20,}` (Google OAuth), `[rs]k_(live|test)_[0-9A-Za-z]{16,}` (Stripe), `glpat-[A-Za-z0-9_-]{20,}`, `npm_[A-Za-z0-9]{36}`, `hf_[A-Za-z0-9]{30,}`, `\d{8,10}:[A-Za-z0-9_-]{35}` (Telegram bot), `y[0-3]_[A-Za-z0-9_-]{30,}` and `AQVN[A-Za-z0-9_-]{35,}` (Yandex), `t1\.[A-Za-z0-9_-]{50,}` (Yandex IAM), `AccountKey=([A-Za-z0-9+/=]{40,})` (Azure), `https://hooks\.slack\.com/services/[A-Za-z0-9/]+`, `(?i)\bbasic\s+([A-Za-z0-9+/=]{12,})`. The PEM pattern moves to `private_key`.
+
+Key=value rule (current regex). A value that is **not quoted** is rejected (treated as code, not a secret) when it is an identifier chain with a dot (`req.headers.auth`), contains `(`, or starts with `$`, `${`, `<`, `%` or `{{`. Quoted values are always reported.
+
+### 5.2 Allow lists
+An entry is either a literal or `re:<RE2>`. A regex must match the **whole** candidate (wrapped as `^(?:…)$`). A literal is compared after the entity's normalization: digits only for phone, card, iban (alnum, upper case), ru_*; lower case for email; exact for the rest. A per-entity list applies to that entity; the global `allow` applies to all of them. An allowed candidate is **not dropped**: it gets action `pass` and keeps its priority. That way it still wins overlaps and keeps lower-priority detectors off its span (for example, a private IP keeps `phone` off `192.168.1.10`).
+
+### 5.3 Resolution algorithm (per scanned string)
+1. For every enabled rule whose `Prefilter` (if any) passes, collect candidates. The priority comes from `Generic`; the action comes from the rule, or `pass` if the candidate is allow-listed.
+2. Add exclusion candidates (action `pass`, priority 50).
+3. Sort by priority desc, then length desc, then start asc, then rule order (catalogue order, then custom in file order).
+4. Accept each candidate in turn if it does not overlap an accepted span. If a rejected candidate is only partly covered, run its own module again on each uncovered piece (offsets shifted) and put the new candidates back into the queue. Pieces get strictly shorter, so this ends. It prevents leaks such as `192.168.1.10 555-1234` turning into a single phone candidate that loses to the IP.
+5. Apply the accepted spans from left to right: `pass` keeps the text; `redact`/`block` write a placeholder. A `block` winner adds its entity to `Session.Blocked`. Only winners count for blocking and findings.
+
+### 5.4 False-positive controls for generic tokens
+A generic match is reported only if all of the following hold:
+- Shannon entropy ≥ `min_entropy` bits/char;
+- it does not match `^([A-Z][a-z0-9]+)+$` or `^[a-z]+([A-Z][a-z0-9]+)+$` (CamelCase identifiers);
+- no exclusion covers it (it loses to exclusions on priority).
+Known formats are not subject to these checks.
+
+### 5.5 Placeholders
+- Format: `placeholder`, with `{LABEL}` set to the rule label and `{N}` set to a counter per label, starting at 1. Within one request, equal `(entity, value)` pairs get equal placeholders (current behaviour). Numbering is **per request**, in first-seen order. Clients resend history that only grows at the end, so earlier numbers stay stable from turn to turn. No cross-request vault is kept, so upstream cannot link values across conversations.
+- Collision guard: before redacting, find placeholder-shaped text in the non-opaque strings of the request (a regex built from the format, e.g. `\[[A-Z][A-Z0-9_]*_\d+\]`). Those numbers are reserved and the counter skips them, so text a user typed literally is never "restored" into something else.
+
+## 6. Request pipeline
+
+1. Assign a request id (8 random hex). Requests to `GET /_ailter/health` get `200 {"status":"ok"}` and are never forwarded.
+2. No body → forward unchanged.
+3. Reject with no forwarding: `Content-Encoding` other than identity (415); body larger than `max_body_mb` (413); invalid UTF-8 (415); `multipart/*` (415).
+4. If `Content-Type` contains `json` and `json.Valid`, use the JSON walker (6.1). Otherwise scan the whole body as one string.
+5. Check the deadline (`scan_timeout_ms`) before each string. When it is exceeded, return 503 (fail-closed).
+6. Result: if `Blocked` is non-empty, return 403 (section 8) in enforce mode. In `dry_run`, forward the **original** body. Otherwise forward the redacted body with `Content-Length` fixed.
+7. Log a line and an audit record (section 9). Attach the `Restorer` to the request context if `restore` is on and any placeholder was made.
+
+### 6.1 JSON walker
+- Replaces `mapStrings`' single `lastKey` with a **key stack**: push on `{`/`[`, pop on `}`/`]`. Array elements inherit the array's key. This fixes `{"tags":[{"k":"1"},"x"]}`, where `"x"` currently gets key `k`.
+- Builds a JSON path for logs: `messages[3].content[0].text`; `>` marks a step into embedded JSON (`…function.arguments>password`).
+- Keeps the current byte-for-byte guarantee: only changed string literals are re-encoded (`SetEscapeHTML(false)`).
+- Object keys are scanned and redacted like values, but rules always match on the **original** key.
+
+### 6.2 Rules applied to each string value, in order
+1. **Skip key**: the nearest key is in `json.skip_keys`. Default: `model`, `role`, `type`, `id`, `tool_use_id`, `tool_call_id`, `media_type`, `stop_reason`, `signature`, `thinking`. IDs must match between `tool_use` and `tool_result`. `thinking` and `signature` are **opaque**: redacting a signed thinking block makes upstream reject it, and its text was produced from already-redacted input.
+2. **Binary**: skip a string that starts with `data:<mime>;base64,` (rest of the string), or one of ≥ `skip_base64_min` bytes made only of `[A-Za-z0-9+/=\r\n]` (images, documents, `redacted_thinking.data`).
+3. **Secret key**: the key, lower-cased with `_`/`-` removed, ends with one of `password`, `passwd`, `pwd`, `secret`, `apikey`, `accesstoken`, `refreshtoken`, `privatekey`, `authorization`, `token`, `credentials`. The whole value (length ≥ `key_min_len`, not already a placeholder) becomes a `token` candidate with prio 90. The string is still scanned for other entities, but those lose the overlap.
+4. **Embedded JSON**: the trimmed value starts with `{` or `[`, is valid JSON, and depth < `json.embedded_depth` → walk it recursively and re-encode it as a string (covers OpenAI `function.arguments` and JSON tool output).
+5. Otherwise, run the scan (5.3).
+
+## 7. Response restore
+
+Keep the current `Restorer` (JSON, SSE, placeholders split across deltas, double escaping for `partial_json`/`arguments`). Changes:
+- Do not restore under opaque keys (`thinking`, `signature`). The thinking block must go back to upstream with the same bytes it was signed with. The user sees placeholders in the thinking display; this is accepted.
+- Restore object keys as well as values.
+- Placeholders not in the mapping, or changed by the model (`[phone_1]`, `PHONE_1`), stay as they are.
+- `heldSuffix` uses the first byte of the placeholder format and the longest placeholder actually issued, instead of the hard-coded `[` and 24.
+- If a JSON body is larger than `max_body_mb`, a body has `Content-Encoding`, or the content type is unknown, pass it through unrestored and log `warn`. Never truncate.
+- Restore errors never fail the response before headers are sent. A stream error closes the client connection.
+
+## 8. Fail-closed behaviour and errors
+
+Request side is always fail-closed, with **no `fail_open` option**: the tool exists only to stop leaks, and `dry_run` covers diagnostics.
+- Startup: an invalid config, unknown module/param/field, bad regex, duplicate label or non-loopback listen without `allow_remote` → exit 2.
+- Per request: a read error, size or encoding violation, timeout, or a panic in any module (recovered in the handler) → error response, and the original body is never forwarded.
+- Response side is fail-open: an unrestored placeholder is safe.
+
+Error body (both Anthropic and OpenAI clients read `error.message`), with header `X-Ailter: blocked|error`:
+```json
+{"type":"error","error":{"type":"ailter_blocked","message":"ailter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
+```
+Status codes: 403 blocked, 413 too large, 415 encoding/binary/multipart, 503 scan timeout, 500 internal (`type` is `ailter_error`). Messages contain entity names and JSON paths, **never values**.
+
+## 9. Logging, audit, dry-run
+
+- No log line or audit record, at any level, contains a matched value, a part of one, or the surrounding text. `debug` adds per-finding `entity`, `path`, `len`.
+- Info line per request with findings: `req`, `method`, `path`, `outcome` (`forwarded|blocked|dry_run|error`), `findings` (entity → count), `blocked`, `scan_ms`, `bytes`.
+- Startup line: listen, upstream, mode, and enabled entities as `name=action/prio`. `dry_run` logs a `warn` at startup: "requests are forwarded UNFILTERED".
+- Audit JSONL (one line per request that has findings or an error):
+```json
+{"ts":"2026-12-11T10:00:00Z","req":"a1b2c3d4","method":"POST","path":"/api/anthropic/v1/messages","mode":"enforce","outcome":"forwarded","bytes":182344,"scan_ms":7,"findings":{"phone":2,"email":1},"blocked":[],"items":[{"entity":"phone","path":"messages[4].content[0].text","len":16,"fp":"9f2c1a0b"}]}
+```
+`items` only with `audit.detail`; `fp` only with `audit.fingerprint`. The fingerprint links repeats of a value within one process run and nothing more.
+- `dry_run`: full detection and resolution, block decisions are logged as `would_block`, and the original body is forwarded with no restorer.
+
+## 10. False-positive mitigation summary
+Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and identifier-shape checks plus a low priority for generic tokens; the code-expression rejection for key=value; exclusions (`uuid`, `hex_hash` on by default; `iso_date`, `semver` opt-in); allow lists that also protect their spans; skip keys and binary skip; the `scan` subcommand to test configs against real text; `dry_run` with an audit log to measure rates before enforcing. Accepted on purpose: the aggressive phone rule (dates, long numbers, `1.22.333` versions) because redaction is reversible in responses.
+
+## 11. Performance and limits
+- Prefilters: digit entities need ≥ `min_digits` ASCII digits in the string (a single counting pass); `email` needs `@`; `private_key` needs `-----BEGIN`; `url_creds` needs `://`; `iban` needs an upper-case letter followed by a digit.
+- Scan cache: an LRU keyed by SHA-256 of the string. The value is the resolved spans (`start`, `end`, rule index, action), never text. It is sized by `cache_mb` (about 64 B per entry + 24 B per span) and rebuilt at startup (the config is immutable). Agents resend the whole history every turn, so most strings hit the cache. Opaque keys and placeholder reservation do not depend on the cache.
+- Limits: request body `max_body_mb`; embedded JSON depth `json.embedded_depth`; `scan_timeout_ms` per request; memory ≤ 3 × body + cache.
+- Targets, measured by benchmarks (not CI gates): cold scan of 1 MiB of mixed code/text ≤ 150 ms; a 2 MiB agent request with 90 % of strings cached ≤ 15 ms added p95; SSE restore ≤ 1 ms per event and holds back no more than the longest placeholder. Benchmarks: `BenchmarkScanText1MiB`, `BenchmarkRedactJSONAgent` (fixture `internal/filter/testdata/agent_request.json`), `BenchmarkStreamRestore`.
+
+## 12. CLI
+```
+ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+ailter scan [-config f] [-name n] [-json] [-show] < input        # redacted text to stdout, findings table to stderr
+ailter check-config [-config f] [-name n]                        # validate; print the effective config with defaults
+```
+`scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. Exit codes: 0 ok, 1 runtime error, 2 config error, 3 (`scan` only) something would be blocked.
+
+Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter.json`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
+
+## 13. Acceptance tests
+
+Config
+1. Short form `{"modules":{"token":"block"}}` loads; the other entities run with catalogue defaults.
+2. An unknown top-level field, unknown module, unknown param, bad regex, duplicate label, or `listen: 0.0.0.0:8787` without `allow_remote` → exit 2, and the message names the field.
+3. Precedence: a flag beats env, which beats the file (table test).
+4. `check-config` prints the effective config, including defaults for unlisted modules.
+
+Detection (in `internal/modules`, table-driven, expected output strings)
+5. All current `TestRedact` cases pass unchanged.
+6. `-----BEGIN OPENSSH PRIVATE KEY-----\nabc` (no END) → `[PRIVATE_KEY_1]` covers it all.
+7. `postgres://admin:s3cr3t@db.internal:5432/x` → `postgres://[CREDS_1]@db.internal:5432/x`.
+8. `DE89 3704 0044 0532 0130 00` → `[IBAN_1]`; the same with one digit changed → not IBAN (→ phone).
+9. `ИНН 7707083893` → `ИНН [INN_1]`; `7707083893` alone → `[PHONE_1]`.
+10. `server 8.8.8.8` → `server [IP_1]`; `127.0.0.1:8080` and `192.168.1.10` unchanged; `2001:db8::1` unchanged (documentation range); `std::vector` unchanged.
+11. `AIzaSyA-1234567890abcdefghijklmnopqrstu` → `[TOKEN_1]`; a Telegram bot token → `[TOKEN_1]`.
+12. `const token = req.headers.authorization` unchanged; `token = "abc123xyz789"` → value redacted.
+13. `AbstractSingletonProxyFactoryBeanImpl` unchanged; `AAAAAAAAAAAAAAAAAAAAAAAA` unchanged (entropy).
+14. A git SHA (40 hex) and a UUID unchanged by default; a UUID with `exclude: []` → its 12-digit tail is `[PHONE_1]`.
+15. Custom literal `Acme Corp` matches `acme corp` and does not match `AcmeCorporation`.
+
+Resolution and placeholders
+16. `192.168.1.10 555-1234` → `192.168.1.10 [PHONE_1]` (remainder re-scan).
+17. `card 4111 1111 1111 1111` → `[CARD_1]`, not `[PHONE_1]` (priority).
+18. Allow `re:^\+7 ?800.*` keeps `+7 800 555-35-35`; a different phone in the same string is still redacted.
+19. Input that already contains `[PHONE_1]` plus a new phone → the new one becomes `[PHONE_2]`; the response restores only `[PHONE_2]`.
+20. Custom format `<<{LABEL}-{N}>>` works end-to-end, including SSE split restore.
+
+JSON
+21. `{"tags":[{"k":"1"},"x@y.com"]}`: the path of the finding is `tags[1]`.
+22. `{"type":"thinking","thinking":"call +7 916 123-45-67","signature":"…"}` is forwarded byte-identical.
+23. A base64 image `source.data` (300 KB) is forwarded byte-identical; a `data:image/png;base64,…` URL likewise.
+24. `{"db_password":"x1"}` unchanged (`key_min_len`); `{"dbPassword":"hunter22"}` → `[TOKEN_1]`.
+25. OpenAI `"arguments":"{\"password\":\"hunter22\",\"to\":\"a@b.com\"}"` → both are redacted inside, and the outer JSON stays valid.
+26. `tool_use.id` and `tool_result.tool_use_id` are unchanged.
+
+Proxy
+27. A block returns 403 with the error shape from section 8, the path appears in the message, upstream receives nothing, and no value appears in the body or logs (assert with a log capture).
+28. A module that panics → 500, upstream receives nothing.
+29. A scan timeout (`scan_timeout_ms: 1` with a slow fake module) → 503, upstream receives nothing.
+30. gzip request → 415; 65 MiB → 413; invalid UTF-8 → 415; multipart → 415.
+31. `dry_run`: upstream receives the original body; the log has `outcome=dry_run` and `would_block`.
+32. `/_ailter/health` → 200 and is not forwarded.
+
+Restore
+33. Existing restore tests pass. A placeholder split over 3 SSE deltas is restored. A `thinking_delta` placeholder is **not** restored.
+34. A JSON response larger than the limit is passed through complete and unrestored (no truncation).
+
+Audit
+35. An audit file is created with mode 0600. With `detail` and `fingerprint`, the same value in two requests gives the same `fp`; after a restart, `fp` differs. A grep for the original values in the file finds nothing.
+
+## 14. Implementation order
+Each step builds and passes `go test ./...` before the next one starts.
+1. `internal/config`: schema, defaults, string/object module union (`UnmarshalJSON`), strict decoding, env/flags, validation, `check-config`. `main.go` uses it.
+2. `filter` engine: `Match.Generic`, `Rule`, `pass` action, priority resolution with remainder re-scan, allow lists, exclusions, placeholder format and reservation. Port the existing tests.
+3. JSON walker: key stack, paths, skip/opaque keys, binary skip, secret keys, embedded JSON. Restorer: opaque keys, key restore, generic `heldSuffix`, no truncation.
+4. Entities: `private_key` split, extended token list, key=value code rejection, generic entropy/shape checks, `url_creds`, `iban`, `ip`, `ru_*`, prefilters. Steps 4 and 5 touch different files and can run in parallel after step 2.
+5. Custom entities (literals and patterns).
+6. Proxy: fail-closed wrapper (recover, timeout), error shape, multipart rejection, health, request id, `dry_run`, `internal/audit`.
+7. Scan cache plus benchmarks and the agent-request fixture.
+8. `scan` subcommand; README update (config reference links to this spec).
+
+## 15. Decisions to confirm
+Each item is local to its section; changing one only changes that section and its tests.
+1. Unlisted modules take the catalogue default (on). This changes current behaviour (4.2).
+2. `thinking`/`signature` are opaque: not redacted, not restored (6.2, 7).
+3. Placeholders are numbered per request, with no cross-request vault (5.5).
+4. RU IDs need context words; without them the numbers fall back to `phone` (5.1).
+5. Headers, URL and query are not scanned (1).
+6. There is no fail-open option (8).
+7. `uuid` and `hex_hash` are excluded by default; 32-hex strings are not excluded (they may be API keys) (5.1).
+8. `min_entropy` 3.0 and `skip_base64_min` 256 need tuning against a real traffic corpus (5.4, 6.2).
+9. `ip` is on by default for public addresses only (5.1).
+10. The error body shape changes (8).

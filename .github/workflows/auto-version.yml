@@ -24,31 +24,56 @@ jobs:
           git config --global user.name "GitHub Actions"
           git config --global user.email "actions@github.com"
 
-      - name: Get latest tag
+      # Версия, по приоритету:
+      # 1) тег vX.Y.Z уже стоит на последнем коммите PR или на коммите слияния - новый тег не нужен;
+      # 2) метка PR release:major | release:minor | release:patch повышает последний тег;
+      # 3) иначе повышается патч. Метка release:skip отключает тегирование.
+      - name: Choose version
         id: get-tag
-        run: |
-          # Получаем последний тег или используем v0.1.0 по умолчанию
-          
-          LAST_TAG=$(git describe --tags --abbrev=0 --match="v*.*.*" || echo "v0.1.0")
-          
-          echo "last_tag=${LAST_TAG}" >> $GITHUB_OUTPUT
-          
-          # Разбираем версию на компоненты
-          VERSION=${LAST_TAG#v}
-          MAJOR=$(echo $VERSION | cut -d. -f1)
-          MINOR=$(echo $VERSION | cut -d. -f2)
-          PATCH=$(echo $VERSION | cut -d. -f3)
-          
-          # Инкрементим версию (патч по умолчанию)
-          NEW_PATCH=$((PATCH + 1))
-          NEW_TAG="v${MAJOR}.${MINOR}.${NEW_PATCH}"
-          echo "new_tag=${NEW_TAG}" >> $GITHUB_OUTPUT
-
-      - name: Create new tag
-        run: |
-          git tag ${{ steps.get-tag.outputs.new_tag }}
-          # git tag -f latest
-          #git push origin ${{ steps.get-tag.outputs.new_tag }} latest --force
-          git push origin ${{ steps.get-tag.outputs.new_tag }}
         env:
-          GITHUB_TOKEN: ${{ secrets.ACTIONS }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+          SEMVER='^v[0-9]+\.[0-9]+\.[0-9]+$'
+
+          if echo "$PR_LABELS" | jq -e 'index("release:skip")' >/dev/null; then
+            echo "new_tag=" >> "$GITHUB_OUTPUT"
+            echo "release:skip: тег не создается"
+            exit 0
+          fi
+
+          # 1) тег на коммите PR или слияния (аннотированный тег указывает на коммит через второй столбец)
+          EXISTING=$(git for-each-ref refs/tags --format='%(refname:short) %(objectname) %(*objectname)' \
+            | awk -v h="$HEAD_SHA" -v m="$MERGE_SHA" '$2==h||$3==h||$2==m||$3==m {print $1}' \
+            | grep -E "$SEMVER" | sort -V | tail -1 || true)
+          if [ -n "$EXISTING" ]; then
+            echo "new_tag=" >> "$GITHUB_OUTPUT"
+            echo "На коммите уже есть тег $EXISTING: новый не создается"
+            exit 0
+          fi
+
+          # 2) и 3) повышение последнего тега
+          LAST_TAG=$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E "$SEMVER" | head -1 || true)
+          LAST_TAG=${LAST_TAG:-v0.1.0}
+          VERSION=${LAST_TAG#v}
+          MAJOR=${VERSION%%.*}; REST=${VERSION#*.}
+          MINOR=${REST%%.*}; PATCH=${REST#*.}
+          if echo "$PR_LABELS" | jq -e 'index("release:major")' >/dev/null; then
+            MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+          elif echo "$PR_LABELS" | jq -e 'index("release:minor")' >/dev/null; then
+            MINOR=$((MINOR + 1)); PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+          echo "new_tag=v${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_OUTPUT"
+
+      # Тег ставится токеном ACTIONS (не GITHUB_TOKEN), поэтому push тега запускает workflow Release
+      - name: Create new tag
+        if: steps.get-tag.outputs.new_tag != ''
+        env:
+          NEW_TAG: ${{ steps.get-tag.outputs.new_tag }}
+        run: |
+          git tag "$NEW_TAG"
+          git push origin "$NEW_TAG"

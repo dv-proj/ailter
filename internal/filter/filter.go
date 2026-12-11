@@ -2,128 +2,142 @@
 package filter
 
 import (
+	"errors"
 	"fmt"
-	"sort"
 	"strings"
 )
 
 // Match is a half-open byte range [Start, End) of sensitive data found in a string.
 type Match struct {
 	Start, End int
+	// Generic marks a low-confidence template; it is ranked with the rule's
+	// GenericPriority instead of Priority.
+	Generic bool
+	// Pass tells the engine to keep this span unchanged (but it still takes
+	// part in overlap resolution, e.g. a private IP keeps "phone" off it).
+	Pass bool
 }
 
 // Module detects one category of sensitive data (phones, emails, tokens, ...).
+// Find must be a pure function of its argument: results may be cached.
 type Module interface {
 	Name() string
 	Find(text string) []Match
 }
 
-// Action says what the engine does when a module finds something.
+// Prefilter is an optional fast reject. MayMatch must never give false negatives.
+type Prefilter interface {
+	MayMatch(text string) bool
+}
+
+// Action says what the engine does with a span.
 type Action string
 
 const (
 	ActionRedact Action = "redact" // replace with a placeholder
 	ActionBlock  Action = "block"  // reject the whole request
+	ActionPass   Action = "pass"   // internal: keep the text (allow-listed and excluded spans)
 )
 
-type entry struct {
-	mod    Module
-	action Action
+// Rule binds a module to its label, action and priorities.
+type Rule struct {
+	Mod             Module
+	Label           string // placeholder label, e.g. "PHONE"
+	Action          Action
+	Priority        int // used when Match.Generic == false
+	GenericPriority int // used when Match.Generic == true
+	Allow           *AllowList
 }
 
-// Engine is an immutable set of modules; safe for concurrent use.
+// ErrTimeout is reported by Session.Err when the scan budget is exceeded.
+var ErrTimeout = errors.New("scan timeout")
+
+// Engine is an immutable set of rules; safe for concurrent use.
 type Engine struct {
-	entries []entry
+	rules []Rule
+	pf    []Prefilter
+	opts  Options
+
+	skipKeys     map[string]bool
+	secretSuffix []string
+	secretRule   int // index of the "token" rule, -1 if absent
+	ph           placeholderFormat
+	cache        *cache
 }
 
-func NewEngine() *Engine { return &Engine{} }
+// NewEngine validates the rules and options and builds an engine.
+func NewEngine(rules []Rule, opts Options) (*Engine, error) {
+	d := DefaultOptions()
+	if opts.Placeholder == "" {
+		opts.Placeholder = d.Placeholder
+	}
+	ph, err := parsePlaceholder(opts.Placeholder)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{rules: rules, opts: opts, ph: ph, secretRule: -1, skipKeys: map[string]bool{}}
+	labels := map[string]string{}
+	for i, r := range rules {
+		if r.Mod == nil {
+			return nil, fmt.Errorf("rule %d: nil module", i)
+		}
+		if r.Action != ActionPass {
+			if r.Label == "" {
+				return nil, fmt.Errorf("rule %q: empty label", r.Mod.Name())
+			}
+			if prev, ok := labels[r.Label]; ok {
+				return nil, fmt.Errorf("duplicate label %q (%s, %s)", r.Label, prev, r.Mod.Name())
+			}
+			labels[r.Label] = r.Mod.Name()
+		}
+		pf, _ := r.Mod.(Prefilter)
+		e.pf = append(e.pf, pf)
+		if r.Mod.Name() == "token" && r.Action != ActionPass {
+			e.secretRule = i
+		}
+	}
+	for _, k := range opts.SkipKeys {
+		e.skipKeys[k] = true
+	}
+	for _, k := range opts.SecretKeys {
+		if n := normKey(k); n != "" {
+			e.secretSuffix = append(e.secretSuffix, n)
+		}
+	}
+	if opts.CacheBytes > 0 {
+		e.cache = newCache(opts.CacheBytes)
+	}
+	return e, nil
+}
 
-// Add registers a module. Call before serving requests.
-func (e *Engine) Add(m Module, a Action) { e.entries = append(e.entries, entry{m, a}) }
-
-// Names returns registered module names with their actions (for logging).
+// Names returns the registered rules as name=action/priority (for logging).
 func (e *Engine) Names() []string {
-	var out []string
-	for _, en := range e.entries {
-		out = append(out, fmt.Sprintf("%s=%s", en.mod.Name(), en.action))
+	out := make([]string, 0, len(e.rules))
+	for _, r := range e.rules {
+		out = append(out, fmt.Sprintf("%s=%s/%d", r.Mod.Name(), r.Action, r.Priority))
 	}
 	return out
 }
 
-// Session holds per-request state: stable placeholders and findings.
-type Session struct {
-	e        *Engine
-	seen     map[string]string // module+"\x00"+value -> placeholder
-	counts   map[string]int
-	Findings map[string]int // module -> number of matches
-	Blocked  []string       // modules whose action is block and that matched
+func normKey(k string) string {
+	k = strings.ToLower(k)
+	k = strings.ReplaceAll(k, "_", "")
+	return strings.ReplaceAll(k, "-", "")
 }
 
-func (e *Engine) NewSession() *Session {
-	return &Session{e: e, seen: map[string]string{}, counts: map[string]int{}, Findings: map[string]int{}}
+func (e *Engine) isSecretKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	n := normKey(key)
+	for _, s := range e.secretSuffix {
+		if strings.HasSuffix(n, s) {
+			return true
+		}
+	}
+	return false
 }
 
-type found struct {
-	Match
-	en entry
-}
-
-// Redact replaces every detected span with a placeholder like [PHONE_1].
-// Equal values get equal placeholders within one session.
-func (s *Session) Redact(text string) string {
-	var all []found
-	for _, en := range s.e.entries {
-		for _, m := range en.mod.Find(text) {
-			if m.Start >= 0 && m.End > m.Start && m.End <= len(text) {
-				all = append(all, found{m, en})
-			}
-		}
-	}
-	if len(all) == 0 {
-		return text
-	}
-	// Leftmost first; for equal start, longest first. Overlaps are dropped.
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].Start != all[j].Start {
-			return all[i].Start < all[j].Start
-		}
-		return all[i].End > all[j].End
-	})
-	var b strings.Builder
-	pos := 0
-	for _, f := range all {
-		if f.Start < pos {
-			continue
-		}
-		name := f.en.mod.Name()
-		s.Findings[name]++
-		if f.en.action == ActionBlock {
-			s.markBlocked(name)
-		}
-		b.WriteString(text[pos:f.Start])
-		b.WriteString(s.placeholder(name, text[f.Start:f.End]))
-		pos = f.End
-	}
-	b.WriteString(text[pos:])
-	return b.String()
-}
-
-func (s *Session) markBlocked(name string) {
-	for _, n := range s.Blocked {
-		if n == name {
-			return
-		}
-	}
-	s.Blocked = append(s.Blocked, name)
-}
-
-func (s *Session) placeholder(module, value string) string {
-	key := module + "\x00" + value
-	if p, ok := s.seen[key]; ok {
-		return p
-	}
-	s.counts[module]++
-	p := fmt.Sprintf("[%s_%d]", strings.ToUpper(module), s.counts[module])
-	s.seen[key] = p
-	return p
-}
+// opaqueKeys hold data that must go back to upstream byte-for-byte: neither
+// redacted nor restored (signed thinking blocks).
+var opaqueKeys = map[string]bool{"thinking": true, "signature": true}

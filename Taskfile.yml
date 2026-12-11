@@ -1,0 +1,64 @@
+version: "3"
+
+tasks:
+  default:
+    desc: Список задач
+    cmds:
+      - task --list
+    silent: true
+
+  test:
+    desc: Все тесты
+    cmds:
+      - go test ./...
+
+  test:q:
+    desc: Все тесты, компактный вывод (только сбои и итог)
+    cmds:
+      - |
+        out=$(go test ./... 2>&1); rc=$?
+        printf '%s\n' "$out" | grep -v '^ok\|no test files' || true
+        exit $rc
+
+  test:race:
+    desc: Тесты с детектором гонок (как в CI)
+    cmds:
+      - go test -race ./...
+
+  test:cover:
+    desc: Тесты с покрытием
+    cmds:
+      - go test -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out | tail -n 1
+
+  test:windows:
+    desc: "Тесты как Windows-процессы из WSL (копия в %TEMP%\\ailter, иначе /mnt/c/Windows/Temp/ailter; свой путь - WIN_DIR): task test:windows -- -test.run Name"
+    cmds:
+      - scripts/test-windows.sh {{.CLI_ARGS}}
+
+  test:pkg:
+    desc: "Тесты одного пакета: task test:pkg -- ./internal/filter [-run Name]"
+    cmds:
+      - go test {{.CLI_ARGS}}
+
+  bench:
+    desc: Бенчмарки
+    cmds:
+      - go test -run '^$' -bench . -benchmem ./...
+
+  vet:
+    desc: go vet
+    cmds:
+      - go vet ./...
+
+  lint:
+    desc: golangci-lint
+    cmds:
+      - golangci-lint run
+
+  check:
+    desc: Всё, что проверяет CI (vet, lint, тесты с -race)
+    cmds:
+      - task: vet
+      - task: lint
+      - task: test:race
