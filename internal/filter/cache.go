@@ -25,8 +25,8 @@ const (
 	cacheSpanCost  = 24
 )
 
-func newCache(max int) *cache {
-	return &cache{max: max, items: map[[32]byte]*list.Element{}, lru: list.New()}
+func newCache(budget int) *cache {
+	return &cache{max: budget, items: map[[32]byte]*list.Element{}, lru: list.New()}
 }
 
 func (c *cache) get(k [32]byte) ([]span, bool) {

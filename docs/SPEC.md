@@ -13,7 +13,7 @@ Goals
 Non-goals (with reasons)
 - **Headers, URL path and query are not scanned or changed.** `Authorization`/`x-api-key` must reach upstream unchanged, and LLM APIs carry no user content outside the body. This is documented as a limitation.
 - No response-side detection (the model only sees redacted data; anything new it writes is its own).
-- No forward/MITM proxy mode, one process serves every named config of the file (one listener each, see 4.1), no hot reload (restarting is cheap).
+- No forward/MITM proxy mode, one process serves every named config of the file (one listener each, see 4.1), no hot reload by signal; the engine-level settings are re-read on request (`ailter reload`, section 12.2), the rest needs a restart.
 - No NER: person names, postal addresses and company names are not detected automatically. Use `custom` literals for known names (section 4.3).
 
 ## 2. Changes against the original code (summary, historical)
@@ -34,7 +34,7 @@ The "Now" column describes the code before this work.
 ## 3. Architecture
 
 ```
-cmd/ailter        flags, env, subcommands (serve | scan | check-config | init | install | uninstall | status | version | help)
+cmd/ailter        flags, env, subcommands (serve | scan | check-config | init | install | uninstall | status | reload | version | help)
 internal/config      load, defaults, validation, effective config dump        (new)
 internal/filter      engine, resolution, sessions, JSON walker, restorer, cache
 internal/modules     built-in entities + custom-entity builder + exclusions
@@ -42,7 +42,11 @@ internal/audit       JSONL audit writer, value fingerprints                   (n
 internal/proxy       HTTP handling, fail-closed wrapper, error responses, health
 internal/logfile     append-only log file writer (mode 0600) with size-based rotation
 internal/netx        outbound HTTP transport: proxy, interface/IP bind, extra CA file
-internal/status      status port handler: /_ailter/health and /_ailter/status (JSON)
+internal/status      status port handler: /_ailter/health, /_ailter/status (JSON) and POST /_ailter/reload
+internal/wire        contract of the status port (paths, health body, JSON documents) shared by the proxy and the tray
+internal/mode        run mode type (enforce | dry_run)
+internal/platform    operating system names (typed GOOS)
+internal/vocab       command line vocabulary: program, command, flag and environment variable names, log keys
 internal/tray        tray logic: status polling, menu/tooltip text, icons, headless check, single instance
 cmd/ailter-tray      separate tray program (fyne.io/systray; Windows and Linux builds only; windowsgui on Windows)
 ```
@@ -53,10 +57,11 @@ Contracts (`internal/filter`):
 type Match struct {
     Start, End int  // half-open byte range
     Generic    bool // low-confidence template; ranked with the module's generic priority
+    Pass       bool // keep this span unchanged; it still takes part in overlap resolution (a private IP keeps "phone" off it)
 }
 type Module interface { Name() string; Find(text string) []Match }
 type Prefilter interface { MayMatch(text string) bool } // optional fast reject, must never give false negatives
-type Action string // "redact" | "block" | "pass" (pass = internal, for allow-listed and excluded spans)
+type Action string // "redact" | "block" | "pass" (pass = internal, for allow-listed and excluded spans) | "off" (config only: the entity never becomes a rule)
 
 type Rule struct {
     Mod             Module
@@ -68,12 +73,28 @@ type Rule struct {
 }
 ```
 
-`modules` exposes `Build(name string, params json.RawMessage) (filter.Module, error)` plus a catalogue `Spec{Name, Label, Action, Priority, GenericPriority}` used as defaults. The engine is built once and immutable, so it is safe for concurrent use. A `Session` is per request.
+`modules` exposes `Build(name EntityName, params json.RawMessage) (filter.Module, error)` plus the catalogue `Catalogue() []Spec`, the one list of built-in entities. `EntityName` is a string type with a constant per entity. A `Spec` carries the defaults and the per-entity data:
+
+```go
+type Spec struct {
+    Name            EntityName
+    Label           string
+    Action          filter.Action
+    Priority        int
+    GenericPriority int                 // 0 when the module has no generic templates
+    Norm            func(string) string // allow-list normalization (nil = exact)
+    Params          func() any          // pointer to a params struct with defaults (nil = no params)
+    Doc             string              // one line: what the entity detects (shown in the starter config)
+    ExampleParams   func() any          // params shown in the starter config instead of Params() (nil = defaults)
+}
+```
+
+The starter config and its `exclude` examples are generated from the catalogue. The engine is built once and immutable, so it is safe for concurrent use. A `Session` is per request.
 
 ## 4. Configuration
 
 ### 4.1 Sources and precedence
-Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.json` on Windows, `$XDG_CONFIG_HOME/ailter/config.json` or `~/.config/ailter/config.json` elsewhere); without any file, the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config.
+Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.jsonc` on Windows, `$XDG_CONFIG_HOME/ailter/config.jsonc` or `~/.config/ailter/config.jsonc` elsewhere); without any file, the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config. The file may contain `//` and `/* */` comments (stripped before decoding, line numbers preserved); trailing commas are errors.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -82,6 +103,7 @@ Flag > environment > config file > built-in defaults. The config file comes from
 | `-upstream` | `AILTER_UPSTREAM` | `upstream` |
 | `-mode` | `AILTER_MODE` | `mode` |
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
+| `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (shared by all configs of the process; off by default; `off` switches it off) |
 | `-name` | - | - |
 | `-check` | - | - |
 | `-explain` | - | - |
@@ -316,10 +338,11 @@ Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and iden
 ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
 ailter scan [-config f] [-name n] [-json] [-show] [file]   # no file or "-": stdin; redacted text to stdout, findings table to stderr
 ailter check-config [-config f] [-name n]                  # validate; print the effective config with defaults
-ailter init [-config f] [-log f] [-status-port N]          # create the starter config if the file is missing (never edits one)
-ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]    # Windows: run at logon via Task Scheduler (tasks ailter and ailter-tray)
+ailter init [-config f] [-log f] [-status-port N] [-replace-config]   # create the starter config if the file is missing; -replace-config first renames an existing one to <stem>.YYYYMMDD-HHMMSS<ext> (config.jsonc -> config.20260101-120000.jsonc)
+ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N] [-replace-config]    # Windows: run at logon via Task Scheduler (tasks ailter and ailter-tray)
 ailter uninstall
 ailter status [-config f]                                  # health check of every config
+ailter reload [-config f] [-status addr]                   # apply the config file to the running ailter (section 12.2)
 ailter version                                             # also -version
 ailter help                                                # also -h, --help; exits 0
 ```
@@ -334,9 +357,19 @@ One status listener per `serve` process (all configs share it), present only whe
 
 Counters are per config, atomic, kept in memory and reset on restart; they never hold request content. `requests`: requests with a body that went through scanning (including rejected ones); `redacted`: values replaced in forwarded requests (not counted in `dry_run`); `blocked`: requests rejected with 403 by a `block` action; `errors`: requests rejected by scanning (415, 413, 500, 503) or failed towards the upstream (502; a client that went away is not counted); `last_request`: time of the last scanned request, empty when none.
 
-`ailter-tray` is a separate program. It takes the address from `-status`, `AILTER_STATUS_ADDR`, the config's `status_listen`, and `http://127.0.0.1:8786` only when no config is known. When the config exists and `status_listen` is off it does not poll: header "ailter: status port is off (set status_listen in the config)", grey icon, "Open config" works. Otherwise it polls the status port, shows a menu and tooltip with the counters, and switches the icon: green (running), grey (stopped, no answer), amber (running with at least one config in `dry_run`). Without a desktop session (headless) it exits 0. Options: `-status`, `-interval`, `-config`, `-log`, `-ailter`, `-start` (start the proxy at startup if it does not answer), `-version`, `-debug-log`.
+`ailter-tray` is a separate program. It takes the address from `-status`, `AILTER_STATUS_ADDR`, the config's `status_listen`, and `http://127.0.0.1:8786` only when no config is known. When the config exists and `status_listen` is off it does not poll: header "ailter: status port is off (set status_listen in the config)", grey icon, "Open config" works. Otherwise it polls the status port, shows a menu and tooltip with the counters, and switches the icon: green (running), grey (stopped, no answer), amber (running with at least one config in `dry_run`). While the proxy answers the menu has "Reload config" (POST of section 12.2; the result, for example "reloaded", "reloaded, restart needed: zai: listen" or "reload failed: <error>", is appended to the header and the tooltip for 15 seconds). Without a desktop session (headless) it exits 0. Options: `-status`, `-interval`, `-config`, `-log`, `-ailter`, `-start` (start the proxy at startup if it does not answer), `-version`, `-debug-log`.
 
-Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter.json`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
+### 12.2 Reload
+
+`POST /_ailter/reload` on the status port, and `ailter reload [-config f] [-status addr]` which sends it (address: `-status`, else `status_listen` of the config found by the usual rules; status port off: exit 2 with a message). The process re-reads the config file it started with (the path is fixed at start), with the same flags and environment, through the same loader as at start (`config.LoadAll`: named configs, `_default`, flag > environment > file). Nothing is applied unless the whole file is valid, and every running config can build its engine and network setup: otherwise the old configs stay and the answer is `400 {"error": "<text of the config error>"}` (the text is the one `serve -check` prints; it names the field and never contains request content).
+
+Applied, for every running config that is still in the file: the engine and the per-request settings, that is `allow`, `exclude`, `modules`, `custom`, `json`, `placeholder`, `cache_mb`, `mode`, `restore`, `max_body_mb`, `scan_timeout_ms`. The proxy keeps them in one immutable value behind an atomic pointer; a request reads it once, so it is filtered wholly by the old or wholly by the new rules, and no lock is taken on the request path. Counters, audit and log files, listeners and transports are not touched.
+
+Not applied (reported as "restart needed", compared with what runs, so a second reload reports the same): `listen`, `upstream`, `network.*`, `log.*`, `audit.*` (per config, as key paths), `status_listen` (once, process-wide, empty `config`), and the set of configs (`config added`, `config removed`; a removed config keeps running). `TestReloadClassification` makes every top-level setting either applied or listed in `config.restartSettings`.
+
+Answer `200`: `{"applied":["zai"],"restart_needed":[{"config":"zai","fields":["listen","log.level"]},{"config":"","fields":["status_listen"]}]}` (both arrays are always present). The request must have `Content-Type: application/json` (otherwise 415) and no `Origin` header (otherwise 403), so a web page cannot trigger it; other methods on the path: 405 with `Allow: POST`; without a reload hook (never in `serve`) the path is 404. Reloads are serialized. Exit codes of the command: 0 applied (also with restart-needed entries), 2 refused by the process, invalid local config or status port off, 1 no answer. There is no SIGHUP.
+
+Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter/config.jsonc`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
 
 ## 13. Acceptance tests
 
@@ -386,6 +419,7 @@ Proxy
 32c. A status port held by another program logs a warning and the proxy still starts and serves requests.
 32d. Counters: a redacted request raises `requests` and `redacted`; a blocked one raises `blocked`; a 415 or an upstream failure raises `errors`; `dry_run` does not raise `redacted`; counters start at 0 after a restart.
 32e. No `status_listen`: no status port (`-explain` shows `status_listen = off`). A second `serve` whose status address already answers `/_ailter/health` → exit 1, message "another ailter is already running".
+32f. `POST /_ailter/reload` after the config file changed an `allow` entry: the next request uses it, counters keep counting; an invalid file → 400 with the error, the old rules stay; a changed `listen`, `upstream`, `log`, `audit`, `network`, `status_listen`, an added or removed config → listed in `restart_needed`, the running listeners unchanged; no `Content-Type: application/json` → 415; an `Origin` header → 403; `GET` → 405 with `Allow: POST`. `ailter reload` exits 0 / 2 / 1 as in 12.2. Swapping the engine under concurrent requests is race-free (`go test -race`).
 
 Restore
 33. Existing restore tests pass. A placeholder split over 3 SSE deltas is restored. A `thinking_delta` placeholder is **not** restored.

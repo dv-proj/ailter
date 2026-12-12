@@ -3,17 +3,18 @@ package main
 import (
 	"bytes"
 	"errors"
-	"github.com/dv-proj/ailter/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/dv-proj/ailter/internal/config"
 )
 
 func TestTaskArguments(t *testing.T) {
-	if got := taskArguments(`C:\Users\A B\config.json`); got != `serve -config "C:\Users\A B\config.json" -hide-console` {
-		t.Errorf("got %s", got)
+	if got := taskArguments(`C:\Users\A B\config.jsonc`); got != `serve -config "C:\Users\A B\config.jsonc" -hide-console` {
+		t.Errorf(fmtGot, got)
 	}
 }
 
@@ -55,7 +56,7 @@ func TestCheckPathAndDefaults(t *testing.T) {
 	}
 	env := map[string]string{"APPDATA": `/r`, "LOCALAPPDATA": `/l`}
 	c, l, err := defaultPaths(func(k string) string { return env[k] })
-	if err != nil || c != `/r\ailter\config.json` || l != filepath.Join("/l", "ailter", "ailter.log") {
+	if err != nil || c != `/r\ailter\config.jsonc` || l != filepath.Join("/l", appName, logFileName) {
 		t.Errorf("%q %q %v", c, l, err)
 	}
 	if _, _, err := defaultPaths(func(string) string { return "" }); err == nil {
@@ -94,36 +95,36 @@ func (f *fakeSched) End() error    { f.calls = append(f.calls, "end"); return er
 func (f *fakeSched) Delete() error { f.calls = append(f.calls, "delete"); return nil }
 func (f *fakeSched) Query() (string, error) {
 	if !f.exist {
-		return "", errors.New("missing")
+		return "", errors.New(missingName)
 	}
 	return "Status: Ready\n", nil
 }
 
 func TestInstallUninstallFlow(t *testing.T) {
 	dir := t.TempDir()
-	cfg, log := filepath.Join(dir, "a", "config.json"), filepath.Join(dir, "b", "x.log")
+	cfg, log := filepath.Join(dir, "a", cfgFileName), filepath.Join(dir, "b", xLogName)
 	f := &fakeSched{}
 	var out, errb bytes.Buffer
-	if code := runTaskWith(f, "install", []string{"-config", cfg, "-log", log, "-now"}, &out, &errb, os.Getenv); code != exitOK {
-		t.Fatalf("code %d: %s", code, errb.String())
+	if code := runTaskWith(f, cmdInstall, []string{flagConfig, cfg, flagLog, log, flagNow}, &out, &errb, os.Getenv); code != exitOK {
+		t.Fatalf(fmtCodeOut, code, errb.String())
 	}
 	if strings.Join(f.calls, ",") != "create,run" || len(f.xml) < 2 || f.xml[0] != 0xFF {
-		t.Errorf("calls %v", f.calls)
+		t.Errorf(fmtCalls, f.calls)
 	}
 	if b, _ := os.ReadFile(cfg); string(b) != string(config.StarterJSON(log, 0)) {
 		t.Errorf("config %q", b)
 	}
 	// existing config is never overwritten
-	_ = os.WriteFile(cfg, []byte(`{"x":{"mode":"dry_run"}}`), 0o600)
-	runTaskWith(f, "install", []string{"-config", cfg, "-log", log}, &out, &errb, os.Getenv)
-	if b, _ := os.ReadFile(cfg); string(b) != `{"x":{"mode":"dry_run"}}` {
+	_ = os.WriteFile(cfg, []byte(cfgDryRun), 0o600)
+	runTaskWith(f, cmdInstall, []string{flagConfig, cfg, flagLog, log}, &out, &errb, os.Getenv)
+	if b, _ := os.ReadFile(cfg); string(b) != cfgDryRun {
 		t.Errorf("config overwritten: %q", b)
 	}
 	if !strings.Contains(out.String(), "log.path") {
 		t.Errorf("missing hint: %s", out.String())
 	}
 	f.calls, f.exist = nil, true
-	if code := runTaskWith(f, "uninstall", nil, &out, &errb, os.Getenv); code != exitOK || strings.Join(f.calls, ",") != "end,delete" {
+	if code := runTaskWith(f, cmdUninstall, nil, &out, &errb, os.Getenv); code != exitOK || strings.Join(f.calls, ",") != "end,delete" {
 		t.Errorf("code %d calls %v", code, f.calls)
 	}
 }

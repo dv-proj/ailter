@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
-)
 
-// ErrAlreadyRunning means another tray holds the instance lock.
-var ErrAlreadyRunning = errors.New("ailter-tray is already running")
+	"github.com/dv-proj/ailter/internal/vocab"
+)
 
 // Lock is a held single-instance lock.
 type Lock struct{ f *os.File }
@@ -30,7 +29,7 @@ func AcquireLock(runtimeDir string) (*Lock, error) {
 	if runtimeDir == "" {
 		runtimeDir = os.TempDir()
 	}
-	name := "ailter-tray-" + strconv.Itoa(os.Getuid()) + ".lock"
+	name := string(vocab.Tray) + "-" + strconv.Itoa(os.Getuid()) + ".lock"
 	f, err := os.OpenFile(filepath.Join(runtimeDir, name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

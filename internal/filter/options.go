@@ -6,13 +6,25 @@ import (
 	"strings"
 )
 
+// The two tokens of a placeholder format.
+const (
+	tokenLabel = "{LABEL}"
+	tokenN     = "{N}"
+)
+
 // DefaultPlaceholder is the default placeholder format.
 const DefaultPlaceholder = "[{LABEL}_{N}]"
 
-// Default key lists (spec 6.2).
+// Defaults shared with the config and the modules.
+const (
+	DefaultKeyMinLen  = 4        // minimal value length for secret keys
+	DefaultCacheBytes = 64 << 20 // scan-result cache budget
+)
+
+// Default key lists (spec 6.2): JSON key names, not entity names.
 var (
-	DefaultSkipKeys   = []string{"model", "role", "type", "id", "tool_use_id", "tool_call_id", "media_type", "stop_reason", "signature", "thinking"}
-	DefaultSecretKeys = []string{"password", "passwd", "pwd", "secret", "apikey", "accesstoken", "refreshtoken", "privatekey", "accesskey", "signingkey", "authorization", "token", "credentials"}
+	DefaultSkipKeys       = []string{"model", "role", "type", "id", "tool_use_id", "tool_call_id", "media_type", "stop_reason", "signature", "thinking"}
+	DefaultSecretKeyNames = []string{"password", "passwd", "pwd", "secret", "apikey", "accesstoken", "refreshtoken", "privatekey", "accesskey", "signingkey", "authorization", "token", "credentials"}
 )
 
 // Options configure the engine and the JSON walker.
@@ -34,11 +46,11 @@ func DefaultOptions() Options {
 	return Options{
 		Placeholder:   DefaultPlaceholder,
 		SkipKeys:      append([]string(nil), DefaultSkipKeys...),
-		SecretKeys:    append([]string(nil), DefaultSecretKeys...),
+		SecretKeys:    append([]string(nil), DefaultSecretKeyNames...),
 		SkipBase64Min: 256,
 		EmbeddedDepth: 3,
-		KeyMinLen:     4,
-		CacheBytes:    64 << 20,
+		KeyMinLen:     DefaultKeyMinLen,
+		CacheBytes:    DefaultCacheBytes,
 	}
 }
 
@@ -55,24 +67,24 @@ func ValidatePlaceholder(f string) error {
 }
 
 func parsePlaceholder(f string) (placeholderFormat, error) {
-	if !strings.Contains(f, "{LABEL}") || !strings.Contains(f, "{N}") {
+	if !strings.Contains(f, tokenLabel) || !strings.Contains(f, tokenN) {
 		return placeholderFormat{}, fmt.Errorf("placeholder %q must contain {LABEL} and {N}", f)
 	}
 	if !isPunct(f[0]) || !isPunct(f[len(f)-1]) {
 		return placeholderFormat{}, fmt.Errorf("placeholder %q: first and last byte must be ASCII punctuation", f)
 	}
-	if strings.Count(f, "{LABEL}") != 1 || strings.Count(f, "{N}") != 1 {
+	if strings.Count(f, tokenLabel) != 1 || strings.Count(f, tokenN) != 1 {
 		return placeholderFormat{}, fmt.Errorf("placeholder %q must contain {LABEL} and {N} exactly once", f)
 	}
-	a, b := strings.Index(f, "{LABEL}"), strings.Index(f, "{N}")
-	lo, hi := a+len("{LABEL}"), b
+	a, b := strings.Index(f, tokenLabel), strings.Index(f, tokenN)
+	lo, hi := a+len(tokenLabel), b
 	if b < a {
-		lo, hi = b+len("{N}"), a
+		lo, hi = b+len(tokenN), a
 	}
 	if !strings.ContainsFunc(f[lo:hi], func(c rune) bool { return c > 0x7f || !isAlnum(byte(c)) }) {
 		return placeholderFormat{}, fmt.Errorf("placeholder %q: {LABEL} and {N} must be separated by a non-alphanumeric character", f)
 	}
-	fixed := strings.NewReplacer("{LABEL}", "", "{N}", "").Replace(f)
+	fixed := strings.NewReplacer(tokenLabel, "", tokenN, "").Replace(f)
 	if len(fixed) > 16 {
 		return placeholderFormat{}, fmt.Errorf("placeholder %q: at most 16 bytes besides {LABEL} and {N}", f)
 	}
@@ -82,7 +94,7 @@ func parsePlaceholder(f string) (placeholderFormat, error) {
 		}
 	}
 	// {LABEL} and {N} are replaced by sentinels so that QuoteMeta sees only literal text.
-	q := regexp.QuoteMeta(strings.NewReplacer("{LABEL}", "\x00L", "{N}", "\x00N").Replace(f))
+	q := regexp.QuoteMeta(strings.NewReplacer(tokenLabel, "\x00L", tokenN, "\x00N").Replace(f))
 	q = strings.ReplaceAll(q, "\x00L", `([A-Z][A-Z0-9_]*)`)
 	q = strings.ReplaceAll(q, "\x00N", `(\d{1,9})`)
 	re, err := regexp.Compile(q)
@@ -99,11 +111,11 @@ func isPunct(c byte) bool {
 
 // labelFirst reports whether {LABEL} comes before {N} in the format.
 func (p placeholderFormat) labelFirst() bool {
-	return strings.Index(p.format, "{LABEL}") < strings.Index(p.format, "{N}")
+	return strings.Index(p.format, tokenLabel) < strings.Index(p.format, tokenN)
 }
 
 func (p placeholderFormat) make(label string, n int) string {
-	return strings.NewReplacer("{LABEL}", label, "{N}", fmt.Sprint(n)).Replace(p.format)
+	return strings.NewReplacer(tokenLabel, label, tokenN, fmt.Sprint(n)).Replace(p.format)
 }
 
 func isAlnum(c byte) bool {

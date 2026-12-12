@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 func wantStats(t *testing.T, st *proxy.Stats, requests, redacted, blocked, errs int64) proxy.StatsSnapshot {
@@ -21,25 +22,25 @@ func wantStats(t *testing.T, st *proxy.Stats, requests, redacted, blocked, errs 
 
 func TestStatsRedactAndBlock(t *testing.T) {
 	st := &proxy.Stats{}
-	e := newEnv(t, setup{cfg: `{"modules":{"token":"block"}}`, mutate: func(o *proxy.Options) { o.Stats = st }})
+	e := newEnv(t, setup{cfg: cfgTokenBlock, mutate: func(o *proxy.Options) { o.Stats = st }})
 	if s := wantStats(t, st, 0, 0, 0, 0); !s.LastRequest.IsZero() {
 		t.Errorf("last request before any request: %v", s.LastRequest)
 	}
 	before := time.Now().Add(-time.Second)
-	e.post("/x", "application/json", `{"m":"a@b.com and c@d.com"}`)
+	e.post("/x", mimeJSON, `{"m":"a@b.com and c@d.com"}`)
 	s := wantStats(t, st, 1, 2, 0, 0)
 	if s.LastRequest.Before(before) || s.LastRequest.After(time.Now().Add(time.Second)) || s.LastRequest.Location() != time.UTC {
 		t.Errorf("last request %v", s.LastRequest)
 	}
-	e.post("/x", "text/plain", "nothing to find")
+	e.post("/x", mimePlain, "nothing to find")
 	wantStats(t, st, 2, 2, 0, 0)
-	resp, _ := e.post("/x", "application/json", `{"m":"AKIAIOSFODNN7EXAMPLE a@b.com"}`)
-	if resp.StatusCode != 403 {
-		t.Fatalf("status %d", resp.StatusCode)
+	resp, _ := e.post("/x", mimeJSON, `{"m":"AKIAIOSFODNN7EXAMPLE a@b.com"}`)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf(fmtStatus, resp.StatusCode)
 	}
 	wantStats(t, st, 3, 2, 1, 0)
 	// requests without a body and the local health check are not counted
-	resp2, err := http.Get(e.proxy.URL + proxy.HealthPath)
+	resp2, err := http.Get(e.proxy.URL + wire.HealthPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +55,8 @@ func TestStatsRedactAndBlock(t *testing.T) {
 
 func TestStatsDryRunReplacesNothing(t *testing.T) {
 	st := &proxy.Stats{}
-	e := newEnv(t, setup{cfg: `{"modules":{"token":"block"}}`, mutate: func(o *proxy.Options) { o.Stats = st; o.DryRun = true }})
-	e.post("/x", "application/json", `{"m":"a@b.com AKIAIOSFODNN7EXAMPLE"}`)
+	e := newEnv(t, setup{cfg: cfgTokenBlock, mutate: func(o *proxy.Options) { o.Stats = st; o.DryRun = true }})
+	e.post("/x", mimeJSON, `{"m":"a@b.com AKIAIOSFODNN7EXAMPLE"}`)
 	wantStats(t, st, 1, 0, 0, 0)
 }
 
@@ -63,10 +64,10 @@ func TestStatsErrors(t *testing.T) {
 	st := &proxy.Stats{}
 	e := newEnv(t, setup{mutate: func(o *proxy.Options) { o.Stats = st }})
 	// rejected by scanning: multipart, binary, too large
-	if resp, _ := e.post("/x", "multipart/form-data; boundary=x", "--x--"); resp.StatusCode != 415 {
+	if resp, _ := e.post("/x", "multipart/form-data; boundary=x", "--x--"); resp.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("multipart: %d", resp.StatusCode)
 	}
-	if resp, _ := e.post("/x", "application/octet-stream", "\xff\xfe\x00"); resp.StatusCode != 415 {
+	if resp, _ := e.post("/x", "application/octet-stream", "\xff\xfe\x00"); resp.StatusCode != http.StatusUnsupportedMediaType {
 		t.Errorf("binary: %d", resp.StatusCode)
 	}
 	wantStats(t, st, 2, 0, 0, 2)
@@ -79,8 +80,8 @@ func (failRT) RoundTrip(*http.Request) (*http.Response, error) { return nil, err
 func TestStatsUpstreamError(t *testing.T) {
 	st := &proxy.Stats{}
 	e := newEnv(t, setup{mutate: func(o *proxy.Options) { o.Stats = st; o.Transport = failRT{} }})
-	if resp, _ := e.post("/x", "text/plain", "mail a@b.com"); resp.StatusCode != http.StatusBadGateway {
-		t.Errorf("status %d", resp.StatusCode)
+	if resp, _ := e.post("/x", mimePlain, mailRaw); resp.StatusCode != http.StatusBadGateway {
+		t.Errorf(fmtStatus, resp.StatusCode)
 	}
 	// the request was scanned and redacted, then failed towards the upstream
 	wantStats(t, st, 1, 1, 0, 1)
@@ -97,8 +98,8 @@ func TestStatsUpstreamError(t *testing.T) {
 }
 
 func TestStatsNilSafe(t *testing.T) {
-	e := newEnv(t, setup{cfg: `{"modules":{"token":"block"}}`})
-	e.post("/x", "text/plain", "a@b.com AKIAIOSFODNN7EXAMPLE")
+	e := newEnv(t, setup{cfg: cfgTokenBlock})
+	e.post("/x", mimePlain, "a@b.com AKIAIOSFODNN7EXAMPLE")
 	e.post("/x", "multipart/form-data; boundary=x", "--x--")
 	var st *proxy.Stats
 	if s := st.Snapshot(); s != (proxy.StatsSnapshot{}) {

@@ -11,62 +11,12 @@ import (
 	"net/http"
 	"strings"
 	"time"
-)
 
-// StatusPath is the status endpoint served by the ailter proxy.
-const StatusPath = "/_ailter/status"
+	"github.com/dv-proj/ailter/internal/wire"
+)
 
 // RequestTimeout bounds one status request.
 const RequestTimeout = 2 * time.Second
-
-// ConfigStatus is the state of one running config (one listener).
-type ConfigStatus struct {
-	Name        string `json:"name"`
-	Listen      string `json:"listen"`
-	Upstream    string `json:"upstream"`
-	Mode        string `json:"mode"`
-	Requests    int64  `json:"requests"`
-	Redacted    int64  `json:"redacted"`
-	Blocked     int64  `json:"blocked"`
-	Errors      int64  `json:"errors"`
-	LastRequest string `json:"last_request"`
-}
-
-// DryRun reports whether the config only logs what it would redact.
-func (c ConfigStatus) DryRun() bool { return c.Mode == "dry_run" }
-
-// Status is the body of GET /_ailter/status.
-type Status struct {
-	Version string         `json:"version"`
-	PID     int            `json:"pid"`
-	Started string         `json:"started"`
-	UptimeS int64          `json:"uptime_s"`
-	Configs []ConfigStatus `json:"configs"`
-}
-
-// AnyDryRun reports whether at least one config runs in dry_run mode.
-func (s *Status) AnyDryRun() bool {
-	if s == nil {
-		return false
-	}
-	for _, c := range s.Configs {
-		if c.DryRun() {
-			return true
-		}
-	}
-	return false
-}
-
-// TotalRedacted sums the redacted counters of all configs.
-func (s *Status) TotalRedacted() int64 {
-	var n int64
-	if s != nil {
-		for _, c := range s.Configs {
-			n += c.Redacted
-		}
-	}
-	return n
-}
 
 // Client fetches the status of the proxy.
 type Client struct {
@@ -81,14 +31,14 @@ const maxBody = 1 << 20
 
 // Fetch asks the proxy for its status. Any error (no answer, non-200,
 // malformed JSON) means the caller should treat the proxy as stopped.
-func (c *Client) Fetch(ctx context.Context) (*Status, error) {
+func (c *Client) Fetch(ctx context.Context) (*wire.Status, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: RequestTimeout}
 	}
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.Base, "/")+StatusPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.Base, "/")+wire.StatusPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -101,9 +51,59 @@ func (c *Client) Fetch(ctx context.Context) (*Status, error) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
 		return nil, fmt.Errorf("status: %s", resp.Status)
 	}
-	var st Status
+	var st wire.Status
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&st); err != nil {
 		return nil, fmt.Errorf("status: bad JSON: %w", err)
 	}
 	return &st, nil
+}
+
+// ReloadTimeout bounds one reload request: the proxy rebuilds its engines
+// before it answers.
+const ReloadTimeout = 15 * time.Second
+
+// ReloadError is the proxy refusing a reload: the new config is invalid (the
+// old one stays), or the request was rejected.
+type ReloadError struct {
+	Code int    // HTTP status
+	Msg  string // text of the proxy, or the HTTP status line
+}
+
+func (e *ReloadError) Error() string { return e.Msg }
+
+// Reload asks the proxy to read its config file again. An error that is a
+// *ReloadError is an answer of the proxy; any other error means no answer.
+func (c *Client) Reload(ctx context.Context) (*wire.Reload, error) {
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, ReloadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+wire.ReloadPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", wire.MimeJSON)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var eb wire.ErrorBody
+		if json.Unmarshal(body, &eb) != nil || eb.Error == "" {
+			eb.Error = resp.Status
+		}
+		return nil, &ReloadError{Code: resp.StatusCode, Msg: eb.Error}
+	}
+	var res wire.Reload
+	if err := json.Unmarshal(body, &res); err != nil {
+		return nil, fmt.Errorf("reload: bad JSON: %w", err)
+	}
+	return &res, nil
 }

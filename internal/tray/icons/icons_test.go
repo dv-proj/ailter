@@ -1,19 +1,24 @@
-package icons
+package icons_test
 
 import (
 	"bytes"
 	"encoding/binary"
 	"image/png"
 	"testing"
+
+	"github.com/dv-proj/ailter/internal/tray/icons"
 )
 
+// osLinux is the GOOS value that selects the PNG icon set.
+const osLinux = "linux"
+
 func TestIcons(t *testing.T) {
-	for _, k := range []Kind{Running, Stopped, DryRun} {
-		img, err := png.Decode(bytes.NewReader(Data(k, "linux")))
+	for _, k := range []icons.Kind{icons.Running, icons.Stopped, icons.DryRun} {
+		img, err := png.Decode(bytes.NewReader(icons.Data(k, osLinux)))
 		if err != nil || img.Bounds().Dx() != 64 {
 			t.Fatalf("%s png: %v", k, err)
 		}
-		ico := Data(k, "windows")
+		ico := icons.Data(k, "windows")
 		if len(ico) < 22 || binary.LittleEndian.Uint16(ico[2:]) != 1 || binary.LittleEndian.Uint16(ico[4:]) != 3 {
 			t.Fatalf("%s ico header", k)
 		}
@@ -28,7 +33,7 @@ func TestIcons(t *testing.T) {
 			}
 		}
 	}
-	if bytes.Equal(Data(Running, "linux"), Data(DryRun, "linux")) || bytes.Equal(Data(Running, "linux"), Data(Stopped, "linux")) {
+	if bytes.Equal(icons.Data(icons.Running, osLinux), icons.Data(icons.DryRun, osLinux)) || bytes.Equal(icons.Data(icons.Running, osLinux), icons.Data(icons.Stopped, osLinux)) {
 		t.Fatal("icons must differ")
 	}
 }

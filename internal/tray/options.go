@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // DefaultStatusAddr is where the proxy serves its status endpoint.
-const DefaultStatusAddr = "http://127.0.0.1:8786"
+const DefaultStatusAddr = "http://" + config.SuggestedStatusListen
 
 // Options are the resolved command line settings of the tray.
 type Options struct {
@@ -32,7 +34,7 @@ type Options struct {
 // Env is everything option resolution needs from the outside world, so tests
 // can run without touching the machine.
 type Env struct {
-	GOOS     string
+	GOOS     platform.GOOS
 	Getenv   func(string) string
 	Home     string
 	Exe      string                       // path of the running executable
@@ -48,16 +50,16 @@ type Env struct {
 // ParseOptions parses args and fills the defaults from env.
 func ParseOptions(args []string, env Env, out io.Writer) (Options, error) {
 	var o Options
-	fs := flag.NewFlagSet("ailter-tray", flag.ContinueOnError)
+	fs := flag.NewFlagSet(string(vocab.Tray), flag.ContinueOnError)
 	fs.SetOutput(out)
-	status := fs.String("status", "", "status server `URL` or host:port (default "+DefaultStatusAddr+", env AILTER_STATUS_ADDR)")
-	fs.DurationVar(&o.Interval, "interval", DefaultInterval, "polling interval")
-	fs.StringVar(&o.Config, "config", "", "ailter config `file` (default: AILTER_CONFIG, then the per-user config)")
-	fs.StringVar(&o.Log, "log", "", "log `file` to open from the menu (default: log.path of the config)")
-	fs.StringVar(&o.Ailter, "ailter", "", "ailter `binary` (default: next to this program, then PATH)")
-	fs.BoolVar(&o.Start, "start", false, "start the proxy at startup if it does not answer")
-	fs.BoolVar(&o.Version, "version", false, "print the version and exit")
-	fs.StringVar(&o.DebugLog, "debug-log", "", "write diagnostics to this `file`")
+	status := fs.String(string(vocab.FlagStatus), "", "status server `URL` or host:port (default "+DefaultStatusAddr+", env "+string(vocab.EnvStatusAddr)+")")
+	fs.DurationVar(&o.Interval, string(vocab.FlagInterval), DefaultInterval, "polling interval")
+	fs.StringVar(&o.Config, string(vocab.FlagConfig), "", "ailter config `file` (default: "+string(vocab.EnvConfig)+", then the per-user config)")
+	fs.StringVar(&o.Log, string(vocab.FlagLog), "", "log `file` to open from the menu (default: log.path of the config)")
+	fs.StringVar(&o.Ailter, string(vocab.FlagAilter), "", "ailter `binary` (default: next to this program, then PATH)")
+	fs.BoolVar(&o.Start, string(vocab.FlagStart), false, "start the proxy at startup if it does not answer")
+	fs.BoolVar(&o.Version, string(vocab.FlagVersion), false, "print the version and exit")
+	fs.StringVar(&o.DebugLog, string(vocab.FlagDebugLog), "", "write diagnostics to this `file`")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -69,14 +71,14 @@ func ParseOptions(args []string, env Env, out io.Writer) (Options, error) {
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	o.ConfigSet = set["config"]
+	o.ConfigSet = set[string(vocab.FlagConfig)]
 
 	if o.Config == "" {
 		o.Config = DefaultConfig(env)
 	}
 	addr := *status
 	if addr == "" {
-		addr = env.Getenv("AILTER_STATUS_ADDR")
+		addr = env.Getenv(string(vocab.EnvStatusAddr))
 	}
 	if addr == "" && o.Config != "" && env.StatusFromConfig != nil {
 		if v, err := env.StatusFromConfig(o.Config); err == nil {
@@ -119,9 +121,9 @@ func NormalizeAddr(a string) string {
 	return strings.TrimRight(a, "/")
 }
 
-// DefaultConfig is AILTER_CONFIG, else the per-user config file if it exists.
+// DefaultConfig is the AILTER_CONFIG variable, else the per-user config file if it exists.
 func DefaultConfig(env Env) string {
-	if p := env.Getenv("AILTER_CONFIG"); p != "" {
+	if p := env.Getenv(string(vocab.EnvConfig)); p != "" {
 		return p
 	}
 	if p := config.DefaultPathFor(env.GOOS, env.Getenv, env.Home); p != "" && env.Exists(p) {
@@ -131,11 +133,11 @@ func DefaultConfig(env Env) string {
 }
 
 // AilterName is the proxy binary name on the given OS.
-func AilterName(goos string) string {
-	if goos == "windows" {
-		return "ailter.exe"
+func AilterName(goos platform.GOOS) string {
+	if goos == platform.GOOSWindows {
+		return string(vocab.Ailter) + ".exe"
 	}
-	return "ailter"
+	return string(vocab.Ailter)
 }
 
 // DefaultAilter looks for the ailter binary next to the tray, then in PATH.
@@ -143,7 +145,7 @@ func DefaultAilter(env Env) string {
 	name := AilterName(env.GOOS)
 	if env.Exe != "" {
 		sep := "/"
-		if env.GOOS == "windows" {
+		if env.GOOS == platform.GOOSWindows {
 			sep = `\`
 		}
 		dir := env.Exe

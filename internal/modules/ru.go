@@ -2,6 +2,7 @@ package modules
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,17 +15,15 @@ type ruParams struct {
 	Context        []string `json:"context"`
 }
 
-func defaultRUParams(kind string) *ruParams {
-	var c []string
-	switch kind {
-	case "passport":
-		c = []string{"паспорт", "passport", "серия"}
-	case "snils":
-		c = []string{"снилс", "snils"}
-	case "inn":
-		c = []string{"инн", "inn"}
-	}
-	return &ruParams{RequireContext: true, Context: c}
+// ruContext are the default context words of each RU identifier.
+var ruContext = map[EntityName][]string{
+	RUPassport: {"паспорт", "passport", "серия"},
+	RUSnils:    {"снилс", "snils"},
+	RUInn:      {"инн", "inn"},
+}
+
+func defaultRUParams(kind EntityName) *ruParams {
+	return &ruParams{RequireContext: true, Context: slices.Clone(ruContext[kind])} // a copy: decoding the params writes into the slice
 }
 
 // contextBytes is how far before a match a context keyword may end.
@@ -40,12 +39,12 @@ type ruModule struct {
 	need    bool
 }
 
-func newRU(name, expr string, n, span int, valid func(string) bool, a any) (filter.Module, error) {
+func newRU(name EntityName, expr string, n, span int, valid func(string) bool, a any) (filter.Module, error) {
 	pp := a.(*ruParams)
 	if pp.RequireContext && len(pp.Context) == 0 {
 		return nil, fmt.Errorf("require_context needs a non-empty context list")
 	}
-	m := &ruModule{name: name, n: n, span: span, pat: p(expr, nil), valid: valid, need: pp.RequireContext}
+	m := &ruModule{name: string(name), n: n, span: span, pat: p(expr, nil), valid: valid, need: pp.RequireContext}
 	for _, c := range pp.Context {
 		if c == "" {
 			return nil, fmt.Errorf("empty context word")
@@ -71,10 +70,8 @@ func (m *ruModule) Find(text string) []filter.Match {
 func (m *ruModule) find(text string, w window) []filter.Match {
 	var out []filter.Match
 	for _, idx := range m.pat.re.FindAllStringSubmatchIndex(text[w.s:w.e], -1) {
-		s, e := w.s+idx[0], w.s+idx[1]
-		if len(idx) >= 4 && idx[2] >= 0 {
-			s, e = w.s+idx[2], w.s+idx[3]
-		}
+		s, e := group1(idx)
+		s, e = w.s+s, w.s+e
 		if m.valid != nil && !m.valid(normDigits(text[s:e])) {
 			continue
 		}
@@ -138,15 +135,15 @@ func isCtxWordRune(r rune, digits bool) bool {
 }
 
 func buildRUPassport(a any) (filter.Module, error) {
-	return newRU("ru_passport", `\b\d{2} ?\d{2} ?\d{6}\b`, 10, 12, nil, a)
+	return newRU(RUPassport, `\b\d{2} ?\d{2} ?\d{6}\b`, 10, 12, nil, a)
 }
 
 func buildRUSnils(a any) (filter.Module, error) {
-	return newRU("ru_snils", `\b\d{3}-?\d{3}-?\d{3}[ -]?\d{2}\b`, 11, 14, validSnils, a)
+	return newRU(RUSnils, `\b\d{3}-?\d{3}-?\d{3}[ -]?\d{2}\b`, 11, 14, validSnils, a)
 }
 
 func buildRUInn(a any) (filter.Module, error) {
-	return newRU("ru_inn", `\b(\d{10}|\d{12})\b`, 10, 10, validINN, a)
+	return newRU(RUInn, `\b(\d{10}|\d{12})\b`, 10, 10, validINN, a)
 }
 
 func validSnils(d string) bool {

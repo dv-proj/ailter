@@ -1,23 +1,31 @@
-package config
+package config_test
 
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/mode"
+	"github.com/dv-proj/ailter/internal/modules"
 )
 
 func TestStarterJSONLoads(t *testing.T) {
 	for _, status := range []int{0, 8786, 8788, 8790} { // 8788 and 8790 collide with the default port plan
-		p := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(p, StarterJSON("/l/ailter.log", status), 0o600); err != nil {
+		p := filepath.Join(t.TempDir(), cfgFileName)
+		if err := os.WriteFile(p, config.StarterJSON(logPathL, status), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		all, err := LoadAll(Overrides{Config: p}, func(string) string { return "" })
+		all, err := config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
 		if err != nil {
 			t.Fatalf("status %d: %v", status, err)
 		}
-		if len(all) != len(StarterProviders) {
-			t.Fatalf("status %d: %d configs, want %d", status, len(all), len(StarterProviders))
+		if len(all) != len(config.StarterProviders) {
+			t.Fatalf("status %d: %d configs, want %d", status, len(all), len(config.StarterProviders))
 		}
 		seen := map[string]bool{}
 		for _, c := range all {
@@ -25,10 +33,10 @@ func TestStarterJSONLoads(t *testing.T) {
 				t.Errorf("status %d: port %s used twice", status, c.Listen)
 			}
 			seen[c.Listen] = true
-			if c.Log.Path != "/l/ailter.log" {
+			if c.Log.Path != logPathL {
 				t.Errorf("%s: log %q", c.Name(), c.Log.Path)
 			}
-			if (status > 0) != (c.StatusListen != StatusOff) {
+			if (status > 0) != (c.StatusListen != config.StatusOff) {
 				t.Errorf("%s: status %q for port %d", c.Name(), c.StatusListen, status)
 			}
 		}
@@ -36,35 +44,35 @@ func TestStarterJSONLoads(t *testing.T) {
 }
 
 func TestStarterPorts(t *testing.T) {
-	got := StarterPorts(0)
-	if len(got) != len(StarterProviders) || got[0] != FirstStarterPort || got[len(got)-1] != FirstStarterPort+len(got)-1 {
+	got := config.StarterPorts(0)
+	if len(got) != len(config.StarterProviders) || got[0] != config.FirstStarterPort || got[len(got)-1] != config.FirstStarterPort+len(got)-1 {
 		t.Fatalf("%v", got)
 	}
-	got = StarterPorts(8789) // skipped
+	got = config.StarterPorts(8789) // skipped
 	for _, p := range got {
 		if p == 8789 {
 			t.Fatalf("status port used: %v", got)
 		}
 	}
-	if len(got) != len(StarterProviders) {
+	if len(got) != len(config.StarterProviders) {
 		t.Fatalf("%v", got)
 	}
 }
 
 func TestStarterProvidersFile(t *testing.T) {
-	if _, err := parseProviders(starterProviders); err != nil {
+	if _, err := config.ParseProviders(config.StarterProvidersRaw); err != nil {
 		t.Fatal(err)
 	}
-	if len(StarterProviders) < 2 {
-		t.Fatalf("%d providers", len(StarterProviders))
+	if len(config.StarterProviders) < 2 {
+		t.Fatalf("%d providers", len(config.StarterProviders))
 	}
 }
 
 func TestParseProviders(t *testing.T) {
 	ok := `{"_comment":"c","providers":[{"name":"a","upstream":"https://a.example","paths":{"openai":"/v1"}},{"name":"b-1","upstream":"http://127.0.0.1:1/"}]}`
-	got, err := parseProviders([]byte(ok))
+	got, err := config.ParseProviders([]byte(ok))
 	if err != nil || len(got) != 2 || got[0].Name != "a" || got[0].Paths["openai"] != "/v1" || got[1].Name != "b-1" {
-		t.Fatalf("%v %+v", err, got)
+		t.Fatalf(fmtErrCfg, err, got)
 	}
 	for _, bad := range []string{
 		``, `{}`, `{"providers":[]}`, `{"providers":[{"name":"a"}]}`,
@@ -77,8 +85,95 @@ func TestParseProviders(t *testing.T) {
 		`{"providers":[{"name":"a","upstream":"https://x.example","paths":{"openai":"v1"}}]}`,
 		`{"providers":[{"name":"a","upstream":"https://x.example","extra":1}]}`,
 	} {
-		if _, err := parseProviders([]byte(bad)); err == nil {
+		if _, err := config.ParseProviders([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
+}
+
+// Every commented example of the starter config is valid once its "// " is removed.
+func TestStarterExamplesWork(t *testing.T) {
+	on := regexp.MustCompile(`(?m)^(\s*)// ((?:"|\{|\}|\]| ).*)$`).ReplaceAll(config.StarterJSON(logPathL, 8786), []byte("$1$2"))
+	p := filepath.Join(t.TempDir(), cfgFileName)
+	if err := os.WriteFile(p, on, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all, err := config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("%v\n%s", err, on)
+	}
+	c := all[0]
+	if len(c.Allow) == 0 || len(c.Exclude) == 0 || len(c.Modules) == 0 || len(c.Custom) == 0 ||
+		c.Audit.Path == "" || c.MaxBodyMB != 8 || c.Network.Proxy != valEnv {
+		t.Errorf("an example did not reach the config: %+v", c)
+	}
+	for _, sp := range modules.Catalogue() {
+		mc, ok := c.Modules[string(sp.Name)]
+		if !ok {
+			t.Errorf("no modules example for %q", sp.Name)
+			continue
+		}
+		if sp.ExampleParams != nil {
+			continue
+		}
+		got, err := modules.EffectiveParams(sp.Name, mc.Params)
+		if err != nil {
+			t.Errorf(fmtNameErr, sp.Name, err)
+			continue
+		}
+		var want any
+		if sp.Params != nil {
+			want = sp.Params()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: example params %+v differ from defaults %+v", sp.Name, got, want)
+		}
+		if mc.Action != sp.Action {
+			t.Errorf("%s: example action %q, default %q", sp.Name, mc.Action, sp.Action)
+		}
+	}
+	var wantExcl []string
+	for _, n := range modules.ExclusionNames() {
+		wantExcl = append(wantExcl, string(n))
+	}
+	if !reflect.DeepEqual(c.Exclude, wantExcl) {
+		t.Errorf("exclude example %v, want %v", c.Exclude, wantExcl)
+	}
+}
+
+func TestStarterListsEveryEntity(t *testing.T) {
+	out := string(config.StarterJSON("", 0))
+	for _, sp := range modules.Catalogue() {
+		if sp.Doc == "" {
+			t.Errorf("%s: empty Doc", sp.Name)
+		}
+		if !strings.Contains(out, "// "+sp.Doc) || !strings.Contains(out, strconv.Quote(string(sp.Name))+": {") {
+			t.Errorf("starter config does not mention %s", sp.Name)
+		}
+	}
+	for _, n := range modules.ExclusionNames() {
+		if !strings.Contains(out, strconv.Quote(string(n))) {
+			t.Errorf("starter config does not mention exclusion %s", n)
+		}
+	}
+}
+
+func TestStarterDefaultsAreInert(t *testing.T) {
+	all, err := loadStarter(t, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := all[0]
+	if len(c.Allow) != 0 || len(c.Custom) != 0 || len(c.Modules) != 0 || c.Audit.Path != "" || c.Mode != mode.Enforce {
+		t.Errorf("commented examples leaked: %+v", c)
+	}
+}
+
+func loadStarter(t *testing.T, logPath string, status int) ([]*config.Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), cfgFileName)
+	if err := os.WriteFile(p, config.StarterJSON(logPath, status), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
 }

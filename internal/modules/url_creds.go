@@ -10,17 +10,20 @@ func isSchemeByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '.' || c == '-'
 }
 
+// schemeSep separates the scheme from the rest of a URL.
+const schemeSep = "://"
+
 // url_creds: the userinfo "user:pass" of scheme://user:pass@host (the
 // password part must not be empty).
 func buildURLCreds(any) (filter.Module, error) {
 	return &regexModule{
-		name:     "url_creds",
+		name:     string(URLCreds),
 		patterns: []pat{p(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/?#@:]*:[^\s/?#]+)@`, nil)},
-		prefilt:  func(t string) bool { return strings.Contains(t, "://") },
+		prefilt:  func(t string) bool { return strings.Contains(t, schemeSep) },
 		wins: func(t string) []window {
 			var ws []window
 			for from := 0; ; {
-				k := strings.Index(t[from:], "://")
+				k := strings.Index(t[from:], schemeSep)
 				if k < 0 {
 					break
 				}

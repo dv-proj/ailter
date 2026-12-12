@@ -1,17 +1,20 @@
-package tray
+package tray_test
 
 import (
 	"reflect"
 	"testing"
+
+	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/tray"
 )
 
 func TestOpenArgs(t *testing.T) {
-	for goos, want := range map[string][]string{
-		"windows": {"rundll32", "url.dll,FileProtocolHandler", `C:\a b\x.log`},
-		"linux":   {"xdg-open", `C:\a b\x.log`},
-		"darwin":  {"open", `C:\a b\x.log`},
+	for goos, want := range map[platform.GOOS][]string{
+		platform.GOOSWindows: {"rundll32", "url.dll,FileProtocolHandler", winLogPath},
+		platform.GOOSLinux:   {"xdg-open", winLogPath},
+		platform.GOOSDarwin:  {"open", winLogPath},
 	} {
-		name, args := OpenArgs(goos, `C:\a b\x.log`)
+		name, args := tray.OpenArgs(goos, winLogPath)
 		if got := append([]string{name}, args...); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %q, want %q", goos, got, want)
 		}
@@ -19,17 +22,17 @@ func TestOpenArgs(t *testing.T) {
 }
 
 func TestStartArgs(t *testing.T) {
-	if got := StartArgs("/c.json"); !reflect.DeepEqual(got, []string{"serve", "-config", "/c.json"}) {
+	if got := tray.StartArgs(cfgPath); !reflect.DeepEqual(got, []string{cmdServe, flagConfig, cfgPath}) {
 		t.Fatalf("%q", got)
 	}
-	if got := StartArgs(""); !reflect.DeepEqual(got, []string{"serve"}) {
+	if got := tray.StartArgs(""); !reflect.DeepEqual(got, []string{cmdServe}) {
 		t.Fatalf("%q", got)
 	}
 }
 
 func TestStartCommand(t *testing.T) {
-	cmd := StartCommand("/bin/ailter", "/c.json")
-	if cmd.Path != "/bin/ailter" || !reflect.DeepEqual(cmd.Args, []string{"/bin/ailter", "serve", "-config", "/c.json"}) {
+	cmd := tray.StartCommand(ailterBin, cfgPath)
+	if cmd.Path != ailterBin || !reflect.DeepEqual(cmd.Args, []string{ailterBin, cmdServe, flagConfig, cfgPath}) {
 		t.Fatalf("%q %q", cmd.Path, cmd.Args)
 	}
 	if cmd.SysProcAttr == nil {

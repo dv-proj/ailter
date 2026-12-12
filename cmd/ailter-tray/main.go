@@ -18,10 +18,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"runtime"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/platform"
 	"github.com/dv-proj/ailter/internal/tray"
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // version is set at build time: -ldflags "-X main.version=1.2.3".
@@ -29,38 +30,43 @@ var version = "dev"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// failf prints a formatted error line of the tray program.
+func failf(stderr io.Writer, format string, args ...any) {
+	fmt.Fprintf(stderr, string(vocab.Tray)+": "+format+"\n", args...)
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	opts, err := tray.ParseOptions(args, realEnv(), stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		fmt.Fprintln(stderr, "ailter-tray:", err)
+		failf(stderr, "%v", err)
 		return 2
 	}
 	if opts.Version {
-		fmt.Fprintln(stdout, "ailter-tray", version)
+		fmt.Fprintln(stdout, vocab.Tray, version)
 		return 0
 	}
 
-	logOut := io.Writer(stderr)
+	logOut := stderr
 	if opts.DebugLog != "" {
 		f, err := os.OpenFile(opts.DebugLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter-tray: debug log:", err)
+			failf(stderr, "debug log: %v", err)
 			return 1
 		}
 		defer f.Close()
 		logOut = f
-	} else if runtime.GOOS == "windows" {
+	} else if platform.Current() == platform.GOOSWindows {
 		logOut = io.Discard
 	}
 	log.SetFlags(log.LstdFlags)
 	log.SetOutput(&tray.LogFilter{W: logOut})
-	log.SetPrefix("ailter-tray: ")
+	log.SetPrefix(string(vocab.Tray) + ": ")
 
-	if hl, why := tray.Headless(runtime.GOOS, os.Getenv, os.ReadFile); hl {
-		fmt.Fprintln(stderr, "ailter-tray: no graphical session, nothing to do")
+	if hl, why := tray.Headless(platform.Current(), os.Getenv, os.ReadFile); hl {
+		failf(stderr, "no graphical session, nothing to do")
 		if opts.DebugLog != "" {
 			log.Printf("headless: %s", why)
 		}
@@ -89,7 +95,7 @@ func realEnv() tray.Env {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
 	return tray.Env{
-		GOOS:     runtime.GOOS,
+		GOOS:     platform.Current(),
 		Getenv:   os.Getenv,
 		Home:     home,
 		Exe:      exe,

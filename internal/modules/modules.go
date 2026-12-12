@@ -13,32 +13,53 @@ import (
 	"github.com/dv-proj/ailter/internal/filter"
 )
 
+// EntityName identifies a built-in entity (the key of `modules.<name>` in the config).
+type EntityName string
+
+// Built-in entity names.
+const (
+	PrivateKey EntityName = "private_key"
+	URLCreds   EntityName = "url_creds"
+	Token      EntityName = "token"
+	Email      EntityName = "email"
+	IBAN       EntityName = "iban"
+	Card       EntityName = "card"
+	RUPassport EntityName = "ru_passport"
+	RUSnils    EntityName = "ru_snils"
+	RUInn      EntityName = "ru_inn"
+	ModuleHost EntityName = "module_host"
+	IP         EntityName = "ip"
+	Phone      EntityName = "phone"
+)
+
 // Spec is a catalogue entry: the defaults for one built-in entity.
 type Spec struct {
-	Name            string
+	Name            EntityName
 	Label           string
 	Action          filter.Action
 	Priority        int
 	GenericPriority int                 // 0 when the module has no generic templates
 	Norm            func(string) string // allow-list normalization (nil = exact)
 	Params          func() any          // pointer to a params struct with defaults (nil = no params)
+	Doc             string              // one short line: what the entity detects (shown in the starter config)
+	ExampleParams   func() any          // params shown in the starter config instead of Params() (nil = defaults)
 	build           func(p any) (filter.Module, error)
 }
 
 // Catalogue order is also the tie-break order of the resolution algorithm.
 var catalogue = []Spec{
-	{Name: "private_key", Label: "PRIVATE_KEY", Priority: 100, build: buildPrivateKey},
-	{Name: "url_creds", Label: "CREDS", Priority: 95, build: buildURLCreds},
-	{Name: "token", Label: "TOKEN", Priority: 90, GenericPriority: 10, Params: func() any { return defaultTokenParams() }, build: buildToken},
-	{Name: "email", Label: "EMAIL", Priority: 80, Norm: strings.ToLower, build: buildEmail},
-	{Name: "iban", Label: "IBAN", Priority: 75, Norm: normAlnumUpper, build: buildIBAN},
-	{Name: "card", Label: "CARD", Priority: 70, Norm: normDigits, build: buildCard},
-	{Name: "ru_passport", Label: "PASSPORT", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams("passport") }, build: buildRUPassport},
-	{Name: "ru_snils", Label: "SNILS", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams("snils") }, build: buildRUSnils},
-	{Name: "ru_inn", Label: "INN", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams("inn") }, build: buildRUInn},
-	{Name: "module_host", Label: "HOST", Priority: 65, Norm: strings.ToLower, Params: func() any { return &hostParams{} }, build: buildModuleHost},
-	{Name: "ip", Label: "IP", Priority: 55, Params: func() any { return &ipParams{SkipPrivate: true, V6: true} }, build: buildIP},
-	{Name: "phone", Label: "PHONE", Priority: 20, Norm: normDigits, Params: func() any { return &phoneParams{MinDigits: 6} }, build: buildPhone},
+	{Name: PrivateKey, Label: "PRIVATE_KEY", Priority: 100, Doc: "PEM private key blocks.", build: buildPrivateKey},
+	{Name: URLCreds, Label: "CREDS", Priority: 95, Doc: "Credentials inside URLs (user:password@host).", build: buildURLCreds},
+	{Name: Token, Label: "TOKEN", Priority: 90, GenericPriority: 10, Params: func() any { return defaultTokenParams() }, Doc: "API keys and tokens of known vendors, plus generic secrets by entropy.", build: buildToken},
+	{Name: Email, Label: "EMAIL", Priority: 80, Norm: strings.ToLower, Doc: "Email addresses.", build: buildEmail},
+	{Name: IBAN, Label: "IBAN", Priority: 75, Norm: normAlnumUpper, Doc: "IBAN bank account numbers.", build: buildIBAN},
+	{Name: Card, Label: "CARD", Priority: 70, Norm: normDigits, Doc: "Bank card numbers (checked with the Luhn algorithm).", build: buildCard},
+	{Name: RUPassport, Label: "PASSPORT", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams(RUPassport) }, Doc: "Russian passport series and number.", build: buildRUPassport},
+	{Name: RUSnils, Label: "SNILS", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams(RUSnils) }, Doc: "Russian SNILS insurance numbers.", build: buildRUSnils},
+	{Name: RUInn, Label: "INN", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams(RUInn) }, Doc: "Russian INN tax numbers.", build: buildRUInn},
+	{Name: ModuleHost, Label: "HOST", Priority: 65, Norm: strings.ToLower, Params: func() any { return &hostParams{} }, ExampleParams: func() any { return map[string]any{"hosts": []string{"corp.example.com"}} }, Doc: "Your own host names; empty until you list hosts.", build: buildModuleHost},
+	{Name: IP, Label: "IP", Priority: 55, Params: func() any { return &ipParams{SkipPrivate: true, V6: true} }, Doc: "IPv4 and IPv6 addresses.", build: buildIP},
+	{Name: Phone, Label: "PHONE", Priority: 20, Norm: normDigits, Params: func() any { return &phoneParams{MinDigits: 6} }, Doc: "Phone numbers (any run of digits of the minimum length).", build: buildPhone},
 }
 
 // CustomPriority and CustomAction are the defaults of custom entities.
@@ -55,7 +76,7 @@ func Catalogue() []Spec {
 }
 
 // Lookup finds a spec by name.
-func Lookup(name string) (Spec, bool) {
+func Lookup(name EntityName) (Spec, bool) {
 	for _, s := range Catalogue() {
 		if s.Name == name {
 			return s, true
@@ -65,8 +86,8 @@ func Lookup(name string) (Spec, bool) {
 }
 
 // Names returns the built-in entity names.
-func Names() []string {
-	var n []string
+func Names() []EntityName {
+	var n []EntityName
 	for _, s := range catalogue {
 		n = append(n, s.Name)
 	}
@@ -75,7 +96,7 @@ func Names() []string {
 
 // EffectiveParams decodes params over the defaults (strict) and returns the
 // resulting params struct (nil for modules without params).
-func EffectiveParams(name string, params json.RawMessage) (any, error) {
+func EffectiveParams(name EntityName, params json.RawMessage) (any, error) {
 	s, ok := Lookup(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown module %q (available: %v)", name, Names())
@@ -98,7 +119,7 @@ func EffectiveParams(name string, params json.RawMessage) (any, error) {
 }
 
 // Build creates a built-in module with the given params (nil = defaults).
-func Build(name string, params json.RawMessage) (filter.Module, error) {
+func Build(name EntityName, params json.RawMessage) (filter.Module, error) {
 	p, err := EffectiveParams(name, params)
 	if err != nil {
 		return nil, err
@@ -147,10 +168,7 @@ func (m *regexModule) find(text string) []filter.Match {
 	var out []filter.Match
 	for _, pt := range m.patterns {
 		for _, idx := range pt.re.FindAllStringSubmatchIndex(text, -1) {
-			s, e := idx[0], idx[1]
-			if len(idx) >= 4 && idx[2] >= 0 {
-				s, e = idx[2], idx[3]
-			}
+			s, e := group1(idx)
 			if e <= s || (pt.ok != nil && !pt.ok(text[s:e])) {
 				continue
 			}

@@ -17,18 +17,44 @@ import (
 	"time"
 )
 
+// ProxySetting is the proxy setting: ProxyEnv, ProxyNone or a proxy URL.
+type ProxySetting string
+
 // Proxy modes (the non-URL values of the proxy setting).
 const (
-	ProxyEnv  = "env"
-	ProxyNone = "none"
+	ProxyEnv  ProxySetting = "env"
+	ProxyNone ProxySetting = "none"
 )
+
+// Scheme is a URL scheme.
+type Scheme string
+
+// The URL schemes ailter handles: http and https for upstreams, all four for proxies.
+const (
+	SchemeHTTP    Scheme = "http"
+	SchemeHTTPS   Scheme = "https"
+	SchemeSOCKS5  Scheme = "socks5"
+	SchemeSOCKS5H Scheme = "socks5h"
+)
+
+// SchemeOf returns the scheme of u.
+func SchemeOf(u *url.URL) Scheme { return Scheme(u.Scheme) }
+
+// ValidProxy reports whether a proxy URL may use the scheme.
+func (s Scheme) ValidProxy() bool {
+	switch s {
+	case SchemeHTTP, SchemeHTTPS, SchemeSOCKS5, SchemeSOCKS5H:
+		return true
+	}
+	return false
+}
 
 // DefaultDialTimeout is used when Options.DialTimeout is zero.
 const DefaultDialTimeout = 10 * time.Second
 
 // Options configure the transport.
 type Options struct {
-	Proxy       string        // "env" (or empty), "none", or a proxy URL
+	Proxy       ProxySetting  // "env" (or empty), "none", or a proxy URL
 	Bind        string        // interface name or local IP; empty = no binding
 	CAFile      string        // extra PEM CA bundle; empty = system pool only
 	DialTimeout time.Duration // zero = DefaultDialTimeout
@@ -36,14 +62,14 @@ type Options struct {
 
 // ParseProxy validates a proxy setting. It returns the proxy URL, or nil for
 // the "env" and "none" modes. Errors never contain the credentials.
-func ParseProxy(s string) (*url.URL, error) {
+func ParseProxy(s ProxySetting) (*url.URL, error) {
 	if s == ProxyEnv || s == ProxyNone {
 		return nil, nil
 	}
 	if s == "" {
 		return nil, errors.New(`must be "env", "none" or a proxy URL`)
 	}
-	u, err := url.Parse(s)
+	u, err := url.Parse(string(s))
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -51,9 +77,7 @@ func ParseProxy(s string) (*url.URL, error) {
 		}
 		return nil, fmt.Errorf("not a valid URL: %v", err)
 	}
-	switch u.Scheme {
-	case "http", "https", "socks5", "socks5h":
-	default:
+	if !SchemeOf(u).ValidProxy() {
 		return nil, fmt.Errorf(`scheme %q is not supported (use "env", "none", or http, https, socks5, socks5h)`, u.Scheme)
 	}
 	if u.Hostname() == "" {

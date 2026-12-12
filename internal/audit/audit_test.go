@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dv-proj/ailter/internal/audit"
+	"github.com/dv-proj/ailter/internal/mode"
 )
 
 // Acceptance 35 (file level): mode 0600, fp stable within a process, different after a restart.
@@ -22,13 +23,13 @@ func TestFileModeAndFingerprint(t *testing.T) {
 	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("mode %v err %v", st.Mode(), err)
 	}
-	a, b := w.Fingerprint("secret"), w.Fingerprint("secret")
+	a, b := w.Fingerprint(secretWord), w.Fingerprint(secretWord)
 	if len(a) != 8 || a != b || a == w.Fingerprint("other") {
 		t.Errorf("fp %q %q", a, b)
 	}
 	w2, _ := audit.New(filepath.Join(t.TempDir(), "x.jsonl"), 1, true, true)
 	defer w2.Close()
-	if w2.Fingerprint("secret") == a {
+	if w2.Fingerprint(secretWord) == a {
 		t.Error("fp equal across writers")
 	}
 	if off, _ := audit.New("", 1, true, true); off != nil || off.Fingerprint("x") != "" || off.Write(audit.Record{}) != nil {
@@ -49,7 +50,7 @@ func TestRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	rec := audit.Record{Req: "r", Method: "POST", Path: "/" + strings.Repeat("p", 1000), Mode: "enforce", Outcome: "forwarded"}
+	rec := audit.Record{Req: "r", Method: "POST", Path: "/" + strings.Repeat("p", 1000), Mode: mode.Enforce, Outcome: audit.OutcomeForwarded}
 	for i := 0; i < 2500; i++ {
 		if err := w.Write(rec); err != nil {
 			t.Fatal(err)
@@ -63,5 +64,16 @@ func TestRotation(t *testing.T) {
 	}
 	if st, _ := os.Stat(path); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("mode after rotation %v", st.Mode())
+	}
+}
+
+func TestOutcomeString(t *testing.T) {
+	for o, want := range map[audit.Outcome]string{
+		audit.OutcomeForwarded: "forwarded", audit.OutcomeBlocked: "blocked",
+		audit.OutcomeDryRun: "dry_run", audit.OutcomeError: "error",
+	} {
+		if o.String() != want {
+			t.Errorf("%q, want %q", o.String(), want)
+		}
 	}
 }

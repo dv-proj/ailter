@@ -19,7 +19,7 @@ type tokenParams struct {
 }
 
 func defaultTokenParams() *tokenParams {
-	return &tokenParams{Generic: true, MinEntropy: 3.0, MinCapsLen: 20, MinMixedLen: 32, MinAlnumLen: 20, KeyMinLen: 4}
+	return &tokenParams{Generic: true, MinEntropy: 3.0, MinCapsLen: 20, MinMixedLen: 32, MinAlnumLen: 20, KeyMinLen: filter.DefaultKeyMinLen}
 }
 
 // knownPat is a known token format. pre is a cheap necessary condition
@@ -92,7 +92,11 @@ func buildToken(a any) (filter.Module, error) {
 	return &tokenModule{p: tp}, nil
 }
 
-func (m *tokenModule) Name() string { return "token" }
+func (m *tokenModule) Name() string { return string(Token) }
+
+// IsSecretRule marks the token rule as the one that redacts JSON secret keys
+// (filter.SecretRule).
+func (m *tokenModule) IsSecretRule() bool { return true }
 
 // KeyMinLen is the minimal value length for JSON secret keys (engine option).
 func (m *tokenModule) KeyMinLen() int { return m.p.KeyMinLen }
@@ -101,10 +105,7 @@ func (m *tokenModule) Find(text string) []filter.Match {
 	var out []filter.Match
 	add := func(re *regexp.Regexp, base int, t string, ok func(string) bool) {
 		for _, idx := range re.FindAllStringSubmatchIndex(t, -1) {
-			s, e := idx[0], idx[1]
-			if len(idx) >= 4 && idx[2] >= 0 {
-				s, e = idx[2], idx[3]
-			}
+			s, e := group1(idx)
 			if e > s && (ok == nil || ok(t[s:e])) {
 				out = append(out, filter.Match{Start: base + s, End: base + e})
 			}

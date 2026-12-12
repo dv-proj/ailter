@@ -49,6 +49,7 @@ ArchitecturesInstallIn64BitMode=x64os
 [Tasks]
 Name: "addtopath"; Description: "Add ailter to the user PATH"
 Name: "autostart"; Description: "Start ailter at logon, with the notification area icon (Task Scheduler tasks, runs 'ailter install -now')"; Flags: unchecked
+Name: "replaceconfig"; Description: "Replace the existing config with the starter config (one entry per AI provider); the old file is kept with a date suffix"; Flags: unchecked; Check: ConfigExists
 Name: "tray"; Description: "Show the ailter icon in the notification area at logon (without starting ailter; not needed when the task above is ticked)"; Flags: unchecked
 
 [Files]
@@ -59,9 +60,11 @@ Source: "{#SourceTrayExe}"; DestDir: "{app}"; DestName: "ailter-tray.exe"; Flags
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
-Filename: "{app}\ailter.exe"; Parameters: "install -now -status-port {code:StatusPort}"; Tasks: autostart; Flags: runhidden
+Filename: "{app}\ailter.exe"; Parameters: "install -now -status-port {code:StatusPort}{code:ReplaceFlag}"; Tasks: autostart; Flags: runhidden
 ; Only the tray: "install -now" above already registers the tray task, so this is for "tray" without "autostart"
-Filename: "{app}\ailter.exe"; Parameters: "install -tray-only -now -status-port {code:StatusPort}"; Tasks: tray; Check: TrayWithoutAutostart; Flags: runhidden
+Filename: "{app}\ailter.exe"; Parameters: "install -tray-only -now -status-port {code:StatusPort}{code:ReplaceFlag}"; Tasks: tray; Check: TrayWithoutAutostart; Flags: runhidden
+; Only the config: neither the logon task nor the tray icon is chosen
+Filename: "{app}\ailter.exe"; Parameters: "init -replace-config -log ""{localappdata}\ailter\ailter.log"""; Tasks: replaceconfig; Check: ReplaceConfigOnly; Flags: runhidden
 
 [UninstallRun]
 Filename: "{app}\ailter.exe"; Parameters: "uninstall"; RunOnceId: "RemoveTask"; Flags: runhidden skipifdoesntexist
@@ -142,6 +145,25 @@ begin
     exit;
   end;
   Result := Pos(';' + Uppercase(Param) + ';', ';' + Uppercase(OrigPath) + ';') = 0;
+end;
+
+function ConfigExists: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{userappdata}\ailter\config.jsonc'));
+end;
+
+// " -replace-config" when the task is ticked: ailter renames the old config (date suffix) and writes the starter one.
+function ReplaceFlag(Param: string): string;
+begin
+  if WizardIsTaskSelected('replaceconfig') then
+    Result := ' -replace-config'
+  else
+    Result := '';
+end;
+
+function ReplaceConfigOnly: Boolean;
+begin
+  Result := not (WizardIsTaskSelected('autostart') or WizardIsTaskSelected('tray'));
 end;
 
 function TrayWithoutAutostart: Boolean;

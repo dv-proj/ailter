@@ -46,7 +46,7 @@ func TestPathSafeKeys(t *testing.T) {
 func TestThinkingOpaque(t *testing.T) {
 	in := `{"type":"thinking","thinking":"call +7 916 123-45-67","signature":"AKIAIOSFODNN7EXAMPLE"}`
 	if out := engine(t, "").NewSession().RedactJSON([]byte(in)); string(out) != in {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }
 
@@ -55,13 +55,13 @@ func TestBinarySkip(t *testing.T) {
 	b64 := strings.Repeat("QUJD0123+/", 30000) // 300 KB, would match phone/token templates
 	in := `{"source":{"type":"base64","media_type":"image/png","data":"` + b64 + `"},"u":"data:image/png;base64,` + b64[:900] + `","t":"x@y.com"}`
 	out := string(engine(t, "").NewSession().RedactJSON([]byte(in)))
-	want := strings.Replace(in, "x@y.com", "[EMAIL_1]", 1)
+	want := strings.Replace(in, mailXY, "[EMAIL_1]", 1)
 	if out != want {
 		t.Errorf("binary data changed or email missed (len %d vs %d)", len(out), len(want))
 	}
 	// with skipping off, the blob is scanned
 	e := engine(t, `{"json":{"skip_base64_min":0}}`)
-	if out := string(e.NewSession().RedactJSON([]byte(`{"data":"` + strings.Repeat("Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg", 20) + `"}`))); !strings.Contains(out, "[TOKEN_1]") {
+	if out := string(e.NewSession().RedactJSON([]byte(`{"data":"` + strings.Repeat("Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg", 20) + `"}`))); !strings.Contains(out, tokenMasked) {
 		t.Error("skip_base64_min=0 should scan")
 	}
 }
@@ -73,11 +73,11 @@ func TestSecretKeys(t *testing.T) {
 		`{"db_password":"x1"}`:               `{"db_password":"x1"}`,
 		`{"dbPassword":"hunter22"}`:          `{"dbPassword":"[TOKEN_1]"}`,
 		`{"api-key":"plain value","a":"b"}`:  `{"api-key":"[TOKEN_1]","a":"b"}`, // "apikey" is a secret key suffix
-		`{"password":"[TOKEN_1]"}`:           `{"password":"[TOKEN_1]"}`,
+		pwMasked:                             pwMasked,
 		`{"secrets":["hunter22"]}`:           `{"secrets":["hunter22"]}`, // plural is not a secret key
 		`{"auth":{"token":"abcd"}}`:          `{"auth":{"token":"[TOKEN_1]"}}`,
 		`{"list":{"password":["hunter22"]}}`: `{"list":{"password":["[TOKEN_1]"]}}`,
-		`{"password":"mail a@b.com inside"}`: `{"password":"[TOKEN_1]"}`,
+		`{"password":"mail a@b.com inside"}`: pwMasked,
 		`{"model":"a@b.com","role":"user"}`:  `{"model":"a@b.com","role":"user"}`,
 	} {
 		got := string(e.NewSession().RedactJSON([]byte(in)))
@@ -95,7 +95,7 @@ func TestEmbeddedJSON(t *testing.T) {
 	out := s.RedactJSON([]byte(in))
 	want := `{"tool_calls":[{"function":{"name":"f","arguments":"{\"password\":\"[TOKEN_1]\",\"to\":\"[EMAIL_1]\"}"}}]}`
 	if string(out) != want {
-		t.Errorf("got  %s\nwant %s", out, want)
+		t.Errorf(fmtGotWantS, out, want)
 	}
 	if !json.Valid(out) {
 		t.Error("invalid outer JSON")
@@ -107,13 +107,13 @@ func TestEmbeddedJSON(t *testing.T) {
 	e := engine(t, `{"json":{"embedded_depth":0}}`)
 	out = e.NewSession().RedactJSON([]byte(`{"arguments":"{\"to\":\"a@b.com\"}"}`))
 	if string(out) != `{"arguments":"{\"to\":\"[EMAIL_1]\"}"}` {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 	// nested embedded JSON up to the depth
 	in = `{"a":"{\"b\":\"{\\\"c\\\":\\\"x@y.com\\\"}\"}"}`
 	out = engine(t, "").NewSession().RedactJSON([]byte(in))
-	if strings.Contains(string(out), "x@y.com") || !json.Valid(out) {
-		t.Errorf("got %s", out)
+	if strings.Contains(string(out), mailXY) || !json.Valid(out) {
+		t.Errorf(fmtGotS, out)
 	}
 }
 
@@ -122,14 +122,14 @@ func TestIDsUnchanged(t *testing.T) {
 	in := `{"content":[{"type":"tool_use","id":"toolu_01A09q90qw90lq917835lq9","name":"x","input":{}},` +
 		`{"type":"tool_result","tool_use_id":"toolu_01A09q90qw90lq917835lq9","content":"ok"}]}`
 	if out := engine(t, "").NewSession().RedactJSON([]byte(in)); string(out) != in {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }
 
 func TestKeysRedacted(t *testing.T) {
 	out := engine(t, "").NewSession().RedactJSON([]byte(`{"a@b.com":1,"x":"a@b.com"}`))
 	if string(out) != `{"[EMAIL_1]":1,"x":"[EMAIL_1]"}` {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }
 
@@ -137,7 +137,7 @@ func TestBlockPath(t *testing.T) {
 	s := engine(t, `{"modules":{"token":"block"}}`).NewSession()
 	s.RedactJSON([]byte(`{"messages":[{"content":"ok"},{"content":[{"text":"key AKIAIOSFODNN7EXAMPLE"}]}]}`))
 	if got := s.FirstBlock(); got != "token at messages[1].content[0].text" {
-		t.Errorf("got %q", got)
+		t.Errorf(fmtGotQ, got)
 	}
 }
 
@@ -146,12 +146,12 @@ func TestReservedPlaceholders(t *testing.T) {
 	e := engine(t, "")
 	s := e.NewSession()
 	if got := s.Redact("[PHONE_1] and +7 916 123-45-67"); got != "[PHONE_1] and [PHONE_2]" {
-		t.Errorf("got %q", got)
+		t.Errorf(fmtGotQ, got)
 	}
 	s = e.NewSession()
 	out := s.RedactJSON([]byte(`{"a":"typed [PHONE_1] [PHONE_3]","b":"call 8 916 123 45 67 or 8 916 123 45 68 or 8 916 123 45 69"}`))
 	if want := `{"a":"typed [PHONE_1] [PHONE_3]","b":"call [PHONE_2] or [PHONE_4] or [PHONE_5]"}`; string(out) != want {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }
 
@@ -168,12 +168,12 @@ func TestCacheConsistency(t *testing.T) {
 		}
 	}
 	if first != "mail [EMAIL_1] tel [PHONE_1] and more text to pass the cache threshold" {
-		t.Errorf("got %q", first)
+		t.Errorf(fmtGotQ, first)
 	}
 	// cache is keyed by the secret flag too
 	s := e.NewSession()
 	if out := s.RedactJSON([]byte(`{"password":"` + text + `","note":"` + text + `"}`)); !strings.Contains(string(out), `"password":"[TOKEN_1]"`) || !strings.Contains(string(out), "[EMAIL_") {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }
 
@@ -188,7 +188,7 @@ func TestEngineConcurrentSessions(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 200; i++ {
 				if got := string(e.NewSession().RedactJSON(in)); got != want {
-					t.Errorf("got %s", got)
+					t.Errorf(fmtGotS, got)
 					return
 				}
 			}
@@ -216,7 +216,7 @@ func TestJSONNumberTokens(t *testing.T) {
 	in := `{"a":[1.5,79161234567,2e10],"b":79161234567}`
 	want := `{"a":[1.5,"[PHONE_1]",2e10],"b":"[PHONE_1]"}`
 	if out := string(e.NewSession().RedactJSON([]byte(in))); out != want {
-		t.Errorf("got  %s\nwant %s", out, want)
+		t.Errorf(fmtGotWantS, out, want)
 	}
 }
 
@@ -235,14 +235,14 @@ func TestBase64PEM(t *testing.T) {
 		wrapped.WriteString("\n")
 	}
 	for _, v := range []string{enc, strings.TrimRight(enc, "="), wrapped.String()} {
-		in, _ := json.Marshal(map[string]any{"data": v, "tls.key": v, "note": "x@y.com"})
+		in, _ := json.Marshal(map[string]any{keyData: v, "tls.key": v, "note": mailXY})
 		s := e.NewSession()
 		s.WantItems = true
 		out := string(s.RedactJSON(in))
 		if want := `{"data":"[PRIVATE_KEY_1]","note":"[EMAIL_1]","tls.key":"[PRIVATE_KEY_1]"}`; out != want {
 			t.Errorf("got  %.200s\nwant %s", out, want)
 		}
-		if len(s.Items) != 3 || s.Items[0].Entity != "private_key" || s.Items[0].Path != "data" {
+		if len(s.Items) != 3 || s.Items[0].Entity != "private_key" || s.Items[0].Path != keyData {
 			t.Errorf("items %+v", s.Items)
 		}
 	}
@@ -290,7 +290,7 @@ func TestSecretKeyWords(t *testing.T) {
 	}
 	for _, k := range []string{
 		"token_count", "max_tokens", "tokens_used", "secret_name", "token_type", "secret_id",
-		"aws_access_key_id", "secrets", "passwords", "secretary", "tokenizer", "key_value", "data",
+		"aws_access_key_id", "secrets", "passwords", "secretary", "tokenizer", "key_value", keyData,
 	} {
 		in := `{"` + k + `":"correct horse battery staple"}`
 		if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
@@ -299,7 +299,7 @@ func TestSecretKeyWords(t *testing.T) {
 	}
 	// a user-configured name gets the qualifiers too
 	u := engine(t, `{"json":{"secret_keys":["sessionid"]}}`)
-	for k, want := range map[string]string{"session_id": "[TOKEN_1]", "session_id_value": "[TOKEN_1]",
+	for k, want := range map[string]string{"session_id": tokenMasked, "session_id_value": tokenMasked,
 		"token": "correct horse battery staple", "session_id_count": "correct horse battery staple"} {
 		out := string(u.NewSession().RedactJSON([]byte(`{"` + k + `":"correct horse battery staple"}`)))
 		if out != `{"`+k+`":"`+want+`"}` {
@@ -314,16 +314,16 @@ func TestSkipKeysEmbedded(t *testing.T) {
 	in := `{"type":"tool_result","content":[{"type":"text","text":"[{\"id\": 79161234567, \"name\": \"Ivan\", \"role\": \"8 916 123-45-67\"}]"}]}`
 	want := `{"type":"tool_result","content":[{"type":"text","text":"[{\"id\": \"[PHONE_1]\", \"name\": \"Ivan\", \"role\": \"[PHONE_2]\"}]"}]}`
 	if out := string(e.NewSession().RedactJSON([]byte(in))); out != want {
-		t.Errorf("got  %s\nwant %s", out, want)
+		t.Errorf(fmtGotWantS, out, want)
 	}
 	// top level: values under skip keys stay as they are
 	in = `{"data":[{"id":"8 916 123-45-67","role":"+7 495 123-45-67","model":"x"}]}`
 	if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 	// opaque keys stay opaque at any depth
 	in = `{"arguments":"{\"signature\":\"call 8 916 123-45-67\"}"}`
 	if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
-		t.Errorf("got %s", out)
+		t.Errorf(fmtGotS, out)
 	}
 }

@@ -4,25 +4,22 @@ package status
 
 import (
 	"encoding/json"
+	"mime"
 	"net/http"
 	"os"
 	"time"
 
+	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/proxy"
-)
-
-// Paths answered by the handler.
-const (
-	HealthPath = "/_ailter/health"
-	StatusPath = "/_ailter/status"
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 // Entry describes one running config.
 type Entry struct {
 	Name     string
-	Listen   string // address as bound
-	Upstream string // already free of credentials
-	Mode     string // enforce or dry_run
+	Listen   string           // address as bound
+	Upstream string           // already free of credentials
+	Mode     func() mode.Mode // the mode now (a reload can change it)
 	Stats    *proxy.Stats
 }
 
@@ -32,29 +29,19 @@ type Options struct {
 	Started time.Time
 	Entries []Entry
 	Now     func() time.Time // nil = time.Now
+	// Reload re-reads the config the process started with and applies it. An
+	// error means the new config was refused and the old one stays; its text
+	// is shown to the caller, so it must not hold secrets. nil: no reload
+	// endpoint.
+	Reload func() (*wire.Reload, error)
 }
 
-type configJSON struct {
-	Name        string `json:"name"`
-	Listen      string `json:"listen"`
-	Upstream    string `json:"upstream"`
-	Mode        string `json:"mode"`
-	Requests    int64  `json:"requests"`
-	Redacted    int64  `json:"redacted"`
-	Blocked     int64  `json:"blocked"`
-	Errors      int64  `json:"errors"`
-	LastRequest string `json:"last_request"`
-}
+// headerOrigin is sent by browsers on cross-site requests; a local program
+// never sets it.
+const headerOrigin = "Origin"
 
-type statusJSON struct {
-	Version string       `json:"version"`
-	PID     int          `json:"pid"`
-	Started string       `json:"started"`
-	UptimeS int64        `json:"uptime_s"`
-	Configs []configJSON `json:"configs"`
-}
-
-// New builds the handler: GET /_ailter/health and GET /_ailter/status.
+// New builds the handler: GET /_ailter/health, GET /_ailter/status and, when
+// Options.Reload is set, POST /_ailter/reload.
 func New(o Options) http.Handler {
 	now := o.Now
 	if now == nil {
@@ -62,7 +49,11 @@ func New(o Options) http.Handler {
 	}
 	pid := os.Getpid()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != HealthPath && r.URL.Path != StatusPath {
+		if r.URL.Path == wire.ReloadPath && o.Reload != nil {
+			serveReload(w, r, o.Reload)
+			return
+		}
+		if r.URL.Path != wire.HealthPath && r.URL.Path != wire.StatusPath {
 			reply(w, http.StatusNotFound, []byte(`{"error":"not found"}`))
 			return
 		}
@@ -71,15 +62,15 @@ func New(o Options) http.Handler {
 			reply(w, http.StatusMethodNotAllowed, []byte(`{"error":"method not allowed"}`))
 			return
 		}
-		if r.URL.Path == HealthPath {
-			reply(w, http.StatusOK, []byte(`{"status":"ok"}`))
+		if r.URL.Path == wire.HealthPath {
+			reply(w, http.StatusOK, []byte(wire.HealthBody))
 			return
 		}
-		st := statusJSON{Version: o.Version, PID: pid, Started: o.Started.UTC().Format(time.RFC3339),
-			UptimeS: int64(now().Sub(o.Started) / time.Second), Configs: make([]configJSON, 0, len(o.Entries))}
+		st := wire.Status{Version: o.Version, PID: pid, Started: o.Started.UTC().Format(time.RFC3339),
+			UptimeS: int64(now().Sub(o.Started) / time.Second), Configs: make([]wire.ConfigStatus, 0, len(o.Entries))}
 		for _, e := range o.Entries {
 			s := e.Stats.Snapshot()
-			c := configJSON{Name: e.Name, Listen: e.Listen, Upstream: e.Upstream, Mode: e.Mode,
+			c := wire.ConfigStatus{Name: e.Name, Listen: e.Listen, Upstream: e.Upstream, Mode: e.Mode(),
 				Requests: s.Requests, Redacted: s.Redacted, Blocked: s.Blocked, Errors: s.Errors}
 			if !s.LastRequest.IsZero() {
 				c.LastRequest = s.LastRequest.UTC().Format(time.RFC3339)
@@ -97,8 +88,43 @@ func New(o Options) http.Handler {
 
 func reply(w http.ResponseWriter, code int, body []byte) {
 	h := w.Header()
-	h.Set("Content-Type", "application/json")
+	h.Set("Content-Type", wire.MimeJSON)
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_, _ = w.Write(body)
+}
+
+// serveReload answers POST ReloadPath. A web page can make a browser send a
+// request to a loopback port, so the request must look like one a program
+// sends: no Origin header (browsers add it to every cross-site POST) and the
+// JSON content type (a plain HTML form cannot send it without a preflight).
+func serveReload(w http.ResponseWriter, r *http.Request, reload func() (*wire.Reload, error)) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		replyJSON(w, http.StatusMethodNotAllowed, wire.ErrorBody{Error: "method not allowed"})
+		return
+	}
+	if len(r.Header.Values(headerOrigin)) > 0 {
+		replyJSON(w, http.StatusForbidden, wire.ErrorBody{Error: "requests with an Origin header are refused"})
+		return
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != wire.MimeJSON {
+		replyJSON(w, http.StatusUnsupportedMediaType, wire.ErrorBody{Error: "Content-Type must be " + wire.MimeJSON})
+		return
+	}
+	res, err := reload()
+	if err != nil {
+		replyJSON(w, http.StatusBadRequest, wire.ErrorBody{Error: err.Error()})
+		return
+	}
+	replyJSON(w, http.StatusOK, res)
+}
+
+func replyJSON(w http.ResponseWriter, code int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		reply(w, http.StatusInternalServerError, []byte(`{"error":"internal error"}`))
+		return
+	}
+	reply(w, code, b)
 }

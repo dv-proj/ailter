@@ -65,12 +65,12 @@ func BenchmarkRedactJSONAgentCold(b *testing.B) {
 
 func BenchmarkStreamRestore(b *testing.B) {
 	s := engine(b, "").NewSession()
-	s.Redact("ivan@example.com")
+	s.Redact(mailIvan)
 	rs := s.NewRestorer()
 	var in strings.Builder
 	for i := 0; i < 200; i++ {
-		in.WriteString(delta("text_delta", "text", "some words and [EMA"))
-		in.WriteString(delta("text_delta", "text", "IL_1] more words "))
+		in.WriteString(delta(evTextDelta, keyText, "some words and [EMA"))
+		in.WriteString(delta(evTextDelta, keyText, "IL_1] more words "))
 	}
 	in.WriteString(stop)
 	data := in.String()

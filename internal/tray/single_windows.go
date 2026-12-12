@@ -3,15 +3,11 @@
 package tray
 
 import (
-	"errors"
 	"syscall"
 	"unsafe"
+
+	"github.com/dv-proj/ailter/internal/vocab"
 )
-
-// ErrAlreadyRunning means another tray holds the instance mutex.
-var ErrAlreadyRunning = errors.New("ailter-tray is already running")
-
-const errorAlreadyExists syscall.Errno = 183
 
 // Lock is a held single-instance mutex.
 type Lock struct{ h syscall.Handle }
@@ -26,7 +22,7 @@ func (l *Lock) Release() {
 // AcquireLock creates the named mutex of the current session; the argument is
 // unused on Windows. ErrAlreadyRunning if another copy owns it.
 func AcquireLock(string) (*Lock, error) {
-	name, err := syscall.UTF16PtrFromString(`Local\ailter-tray`)
+	name, err := syscall.UTF16PtrFromString(`Local\` + string(vocab.Tray))
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +31,7 @@ func AcquireLock(string) (*Lock, error) {
 	if h == 0 {
 		return nil, callErr
 	}
-	if callErr == errorAlreadyExists {
+	if callErr == syscall.ERROR_ALREADY_EXISTS {
 		_ = syscall.CloseHandle(syscall.Handle(h))
 		return nil, ErrAlreadyRunning
 	}

@@ -10,39 +10,40 @@ import (
 	"unicode/utf8"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // runScan redacts stdin and prints a findings table to stderr. The table may
 // contain original values with -show: local-only output for tuning.
 func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
-	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
+	fs := flag.NewFlagSet(string(vocab.CmdScan), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o config.Overrides
-	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
-	fs.StringVar(&o.Name, "name", "", "named config of the file (required when there are several)")
-	asJSON := fs.Bool("json", false, "treat the input as a request body (JSON)")
-	show := fs.Bool("show", false, "show original values in the table (local only)")
+	configFlag(fs, &o)
+	nameFlag(fs, &o)
+	asJSON := fs.Bool(string(vocab.FlagJSON), false, "treat the input as a request body (JSON)")
+	show := fs.Bool(string(vocab.FlagShow), false, "show original values in the table (local only)")
 	if err := fs.Parse(args); err != nil {
 		return exitConfig
 	}
 	cfg, err := config.Load(o, getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	eng, err := cfg.Engine(nil)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	if fs.NArg() > 1 {
-		fmt.Fprintln(stderr, "ailter: scan takes at most one file argument")
+		failf(stderr, "scan takes at most one file argument")
 		return exitConfig
 	}
 	if fs.NArg() == 1 && fs.Arg(0) != "-" {
 		f, err := os.Open(fs.Arg(0))
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitRuntime
 		}
 		defer f.Close()
@@ -50,7 +51,7 @@ func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	}
 	in, err := io.ReadAll(stdin)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitRuntime
 	}
 	sess := eng.NewSession()
@@ -62,11 +63,11 @@ func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		out = sess.RedactText(string(in))
 	}
 	if err := sess.Err(); err != nil {
-		fmt.Fprintln(stderr, "ailter: scan incomplete, output is not fully redacted:", err)
+		failf(stderr, "scan incomplete, output is not fully redacted: %v", err)
 		return exitRuntime
 	}
 	if _, err := io.WriteString(stdout, out); err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitRuntime
 	}
 	items := sess.Items
@@ -132,6 +133,3 @@ func (c *lineCounter) at(off int) (int, int) {
 	}
 	return c.line, utf8.RuneCountInString(c.text[c.start:off]) + 1
 }
-
-// lineCol converts a byte offset to a 1-based line and rune column.
-func lineCol(text string, off int) (int, int) { return newLineCol(text).at(off) }

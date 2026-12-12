@@ -23,9 +23,12 @@ import (
 	"github.com/dv-proj/ailter/internal/audit"
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/logfile"
+	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
 	"github.com/dv-proj/ailter/internal/status"
+	"github.com/dv-proj/ailter/internal/vocab"
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 // Exit codes.
@@ -55,37 +58,47 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
-	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
-		args = []string{"version"}
+	if len(args) == 1 && (args[0] == vocab.FlagVersion.Arg() || args[0] == "-"+vocab.FlagVersion.Arg()) {
+		args = []string{string(vocab.CmdVersion)}
 	}
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "-help") {
-		args = []string{"help"}
+		args = []string{string(vocab.CmdHelp)}
 	}
-	cmd := "serve"
+	cmd := vocab.CmdServe
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		cmd, args = args[0], args[1:]
+		cmd, args = vocab.Command(args[0]), args[1:]
 	}
 	switch cmd {
-	case "serve":
+	case vocab.CmdServe:
 		return runServe(args, stdout, stderr, getenv)
-	case "scan":
+	case vocab.CmdScan:
 		return runScan(args, stdin, stdout, stderr, getenv)
-	case "check-config":
+	case vocab.CmdCheckConfig:
 		return runCheck(args, stdout, stderr, getenv)
-	case "init":
+	case vocab.CmdInit:
 		return runInit(args, stdout, stderr, getenv)
-	case "install", "uninstall", "status":
+	case vocab.CmdInstall, vocab.CmdUninstall, vocab.CmdStatus:
 		return runTask(cmd, args, stdout, stderr, getenv)
-	case "version":
-		fmt.Fprintln(stdout, "ailter", buildVersion())
+	case vocab.CmdReload:
+		return runReload(args, stdout, stderr, getenv)
+	case vocab.CmdVersion:
+		fmt.Fprintln(stdout, vocab.Ailter, buildVersion())
 		return exitOK
-	case "help":
+	case vocab.CmdHelp:
 		usage(stdout)
 		return exitOK
 	}
-	fmt.Fprintf(stderr, "ailter: unknown command %q\n", cmd)
+	failf(stderr, "unknown command %q", cmd)
 	usage(stderr)
 	return exitConfig
+}
+
+// fail prints err as an ailter error line.
+func fail(stderr io.Writer, err error) { failf(stderr, "%v", err) }
+
+// failf prints a formatted ailter error line.
+func failf(stderr io.Writer, format string, args ...any) {
+	fmt.Fprintf(stderr, string(vocab.Ailter)+": "+format+"\n", args...)
 }
 
 func usage(w io.Writer) {
@@ -93,31 +106,43 @@ func usage(w io.Writer) {
   ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
   ailter scan [-config f] [-name n] [-json] [-show] [file]   (no file or "-": read stdin)
   ailter check-config [-config f] [-name n]
-  ailter init [-config f] [-log f] [-status-port N]   (create the starter config if it is missing)
-  ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]   (Windows: run at logon via Task Scheduler)
+  ailter init [-config f] [-log f] [-status-port N] [-replace-config]   (create the starter config if it is missing)
+  ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N] [-replace-config]   (Windows: run at logon via Task Scheduler)
   ailter uninstall
   ailter status [-config f]
+  ailter reload [-config f] [-status addr]   (apply the config file to the running ailter)
   ailter version                               (also -version)
 `)
 }
 
 func newLogger(c config.LogConfig, w io.Writer) *slog.Logger {
 	var lv slog.Level
-	_ = lv.UnmarshalText([]byte(c.Level))
+	_ = lv.UnmarshalText([]byte(c.Level.String()))
 	opts := &slog.HandlerOptions{Level: lv}
-	if c.Format == "json" {
+	if c.Format == config.LogFormatJSON {
 		return slog.New(slog.NewJSONHandler(w, opts))
 	}
 	return slog.New(slog.NewTextHandler(w, opts))
+}
+
+// configFlag registers -config, the same in every command that reads a config.
+func configFlag(fs *flag.FlagSet, o *config.Overrides) {
+	fs.StringVar(&o.Config, string(vocab.FlagConfig), "", vocab.SettingConfig.Usage("path to the JSON config"))
+}
+
+// nameFlag registers -name for the commands that work on one named config.
+func nameFlag(fs *flag.FlagSet, o *config.Overrides) {
+	fs.StringVar(&o.Name, string(vocab.FlagName), "", "named config of the file (required when there are several)")
 }
 
 // takeHideConsole removes the hidden -hide-console switch (written by
 // "ailter install" into the logon task) from args. It is not a registered
 // flag, so it stays out of the usage text.
 func takeHideConsole(args []string) (rest []string, hide bool) {
+	f := vocab.FlagHideConsole.Arg()
 	for _, a := range args {
 		switch a {
-		case "-hide-console", "--hide-console", "-hide-console=true", "--hide-console=true":
+		case f, "-" + f, f + "=true", "-" + f + "=true":
 			hide = true
 		default:
 			rest = append(rest, a)
@@ -128,24 +153,24 @@ func takeHideConsole(args []string) (rest []string, hide bool) {
 
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	args, hide := takeHideConsole(args)
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs := flag.NewFlagSet(string(vocab.CmdServe), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o config.Overrides
-	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
-	fs.StringVar(&o.Name, "name", "", "run only this named config of the file")
-	fs.StringVar(&o.Listen, "listen", "", "listen address (env AILTER_LISTEN)")
-	fs.StringVar(&o.StatusListen, "status-listen", "", "status endpoint address, loopback host:port, or off (env AILTER_STATUS_LISTEN)")
-	fs.StringVar(&o.Upstream, "upstream", "", "upstream base URL (env AILTER_UPSTREAM)")
-	fs.StringVar(&o.Mode, "mode", "", "enforce or dry_run (env AILTER_MODE)")
-	fs.StringVar(&o.LogLevel, "log-level", "", "debug, info, warn or error (env AILTER_LOG_LEVEL)")
-	check := fs.Bool("check", false, "validate the config and flags as serve would, then exit (0 ok, 2 invalid)")
-	explain := fs.Bool("explain", false, "like -check, and print every effective value with its source")
+	configFlag(fs, &o)
+	fs.StringVar(&o.Name, string(vocab.FlagName), "", "run only this named config of the file")
+	fs.StringVar(&o.Listen, string(vocab.FlagListen), "", vocab.SettingListen.Usage("listen address"))
+	fs.StringVar(&o.StatusListen, string(vocab.FlagStatusListen), "", vocab.SettingStatusListen.Usage("status endpoint address, loopback host:port, or off"))
+	fs.StringVar(&o.Upstream, string(vocab.FlagUpstream), "", vocab.SettingUpstream.Usage("upstream base URL"))
+	fs.StringVar(&o.Mode, string(vocab.FlagMode), "", vocab.SettingMode.Usage("enforce or dry_run"))
+	fs.StringVar(&o.LogLevel, string(vocab.FlagLogLevel), "", vocab.SettingLogLevel.Usage("debug, info, warn or error"))
+	check := fs.Bool(string(vocab.FlagCheck), false, "validate the config and flags as serve would, then exit (0 ok, 2 invalid)")
+	explain := fs.Bool(string(vocab.FlagExplain), false, "like -check, and print every effective value with its source")
 	if err := fs.Parse(args); err != nil {
 		return exitConfig
 	}
 	cfgs, err := config.LoadAll(o, getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	if *check || *explain {
@@ -155,7 +180,7 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			}
 			if *explain {
 				if err := printExplain(stdout, cfg, len(cfgs) > 1 || cfg.Named()); err != nil {
-					fmt.Fprintln(stderr, "ailter:", err)
+					fail(stderr, err)
 					return exitConfig
 				}
 			}
@@ -168,7 +193,13 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	if hide {
 		ready = func([]net.Addr) { hideConsole() } // after the startup log lines, no-op off Windows
 	}
-	return serveAll(ctx, cfgs, stderr, ready)
+	// A reload reads the file this process started with, even if the default
+	// file is deleted or another one appears later.
+	again := o
+	if p := config.ResolvePath(o.Config, getenv); p != "" {
+		again.Config = p
+	}
+	return serveAll(ctx, cfgs, func() ([]*config.Config, error) { return config.LoadAll(again, getenv) }, stderr, ready)
 }
 
 // printExplain writes "path = value  (source)" lines, aligned.
@@ -195,10 +226,11 @@ func printExplain(w io.Writer, cfg *config.Config, header bool) error {
 
 // serveAll runs one listener per config in this process until ctx is done or
 // a listener fails. ready, if not nil, receives the bound addresses once all
-// listeners are open.
-func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, ready func([]net.Addr)) int {
+// listeners are open. load, if not nil, reads the configs again for a reload
+// request on the status port.
+func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, stderr io.Writer, ready func([]net.Addr)) int {
 	if want := cfgs[0].StatusListen; want != config.StatusOff && ailterAnswers(want) {
-		fmt.Fprintf(stderr, "ailter: another ailter is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed\n", want)
+		failf(stderr, "another ailter is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed", want)
 		return exitRuntime
 	}
 	logs := map[string]io.Writer{}
@@ -221,18 +253,19 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 		announce func()
 		name     string
 		upstream string
-		mode     string
+		handler  *proxy.Handler
 		stats    *proxy.Stats
 	}
 	var units []unit
+	var live []liveConfig
 	for _, cfg := range cfgs {
-		logOut := io.Writer(stderr)
+		logOut := stderr
 		if cfg.Log.Path != "" {
 			w, ok := logs[cfg.Log.Path]
 			if !ok {
 				lf, err := logfile.Open(cfg.Log.Path, cfg.Log.MaxMB, cfg.Log.Keep)
 				if err != nil {
-					fmt.Fprintf(stderr, "ailter: log.path: %v\n", err)
+					failf(stderr, "log.path: %v", err)
 					return exitRuntime
 				}
 				closers = append(closers, func() { _ = lf.Close() })
@@ -242,7 +275,7 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			if p, ok := logSets[cfg.Log.Path]; !ok {
 				logSets[cfg.Log.Path] = cfg.Log
 			} else if p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
-				fmt.Fprintf(stderr, "ailter: config %q: log.path %s is shared, max_mb/keep of the first config apply\n", cfg.Name(), cfg.Log.Path)
+				failf(stderr, "config %q: log.path %s is shared, max_mb/keep of the first config apply", cfg.Name(), cfg.Log.Path)
 			}
 		}
 		log := newLogger(cfg.Log, logOut)
@@ -250,7 +283,7 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			statusLog, statusLogToFile = log, cfg.Log.Path != ""
 		}
 		if len(cfgs) > 1 || cfg.Named() {
-			log = log.With("config", cfg.Name())
+			log = log.With(vocab.LogConfig, cfg.Name())
 		}
 		for _, w := range cfg.Warnings() {
 			log.Warn(w)
@@ -258,14 +291,14 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 		aw, ok := audits[cfg.Audit.Path]
 		if ok {
 			if p := auditSets[cfg.Audit.Path]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint {
-				log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", "path", cfg.Audit.Path)
+				log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", vocab.LogPath, cfg.Audit.Path)
 			}
 		}
 		if !ok {
 			var err error
 			aw, err = audit.New(cfg.Audit.Path, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint)
 			if err != nil {
-				log.Error("audit", "err", err)
+				log.Error("audit", vocab.LogErr, err)
 				return exitRuntime
 			}
 			closers = append(closers, func() { aw.Close() })
@@ -274,42 +307,42 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 		}
 		eng, err := cfg.Engine(aw.FingerprintFunc())
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitConfig
 		}
 		up, _ := url.Parse(cfg.Upstream)
 		tr, err := netx.New(cfg.Network.Net())
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter: config: network:", err)
+			failf(stderr, "config: network: %v", err)
 			return exitConfig
 		}
 		closers = append(closers, tr.CloseIdleConnections)
 		stats := &proxy.Stats{}
-		units = append(units, unit{log: log, name: cfg.Name(), upstream: netx.RedactProxy(up.String()), mode: cfg.Mode, stats: stats, announce: func() {
-			attrs := []any{"listen", cfg.Listen, "upstream", netx.RedactProxy(up.String()), "mode", cfg.Mode, "entities", eng.Names()}
+		o := liveOptions(cfg, eng)
+		o.Upstream, o.Log, o.Audit, o.Stats = up, log, aw, stats
+		handler := proxy.New(o)
+		live = append(live, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc()})
+		units = append(units, unit{log: log, name: cfg.Name(), upstream: netx.RedactProxy(up.String()), handler: handler, stats: stats, announce: func() {
+			attrs := []any{vocab.LogListen, cfg.Listen, vocab.LogUpstream, netx.RedactProxy(up.String()), vocab.LogMode, cfg.Mode, vocab.LogEntities, eng.Names()}
 			if statusAddr != "" {
-				attrs = append(attrs, "status", statusAddr)
+				attrs = append(attrs, vocab.LogStatus, statusAddr)
 			}
 			log.Info("ailter started", attrs...)
 			bind := cfg.Network.Bind
 			if bind == "" {
 				bind = "none"
 			}
-			log.Info("network", "proxy", netx.RedactProxy(cfg.Network.Proxy), "bind", bind, "dial_timeout_ms", cfg.Network.DialTimeoutMS)
+			log.Info("network", vocab.LogProxy, netx.RedactProxy(string(cfg.Network.Proxy)), vocab.LogBind, bind, vocab.LogDialTimeoutMS, cfg.Network.DialTimeoutMS)
 			if err := netx.BindStatus(cfg.Network.Bind); err != nil {
-				log.Warn("network.bind is not usable now: requests fail until it is", "err", err)
+				log.Warn("network.bind is not usable now: requests fail until it is", vocab.LogErr, err)
 			}
-			if cfg.Mode == "dry_run" {
+			if cfg.Mode == mode.DryRun {
 				log.Warn("dry_run: requests are forwarded UNFILTERED")
 			}
 		}, srv: &http.Server{
 			Addr:              cfg.Listen,
 			ReadHeaderTimeout: 10 * time.Second,
-			Handler: proxy.New(proxy.Options{
-				Upstream: up, Engine: eng, Log: log, Restore: cfg.Restore, DryRun: cfg.Mode == "dry_run",
-				MaxBody: int64(cfg.MaxBodyMB) << 20, ScanTimeout: time.Duration(cfg.ScanTimeoutMS) * time.Millisecond,
-				Audit: aw, Stats: stats,
-			}),
+			Handler:           handler,
 		}})
 	}
 	var lns []net.Listener
@@ -321,8 +354,8 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 	for _, u := range units {
 		l, err := net.Listen("tcp", u.srv.Addr)
 		if err != nil {
-			u.log.Error("listen", "addr", u.srv.Addr, "err", err)
-			fmt.Fprintln(stderr, "ailter: serve:", err)
+			u.log.Error("listen", vocab.LogAddr, u.srv.Addr, vocab.LogErr, err)
+			failf(stderr, "serve: %v", err)
 			return exitRuntime
 		}
 		lns = append(lns, l)
@@ -330,22 +363,25 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 	var statusSrv *http.Server
 	if want := cfgs[0].StatusListen; want != config.StatusOff {
 		if l, err := net.Listen("tcp", want); err != nil {
-			statusLog.Warn("status listener not started, the tray status is unavailable", "addr", want, "err", err)
+			statusLog.Warn("status listener not started, the tray status is unavailable", vocab.LogAddr, want, vocab.LogErr, err)
 			if statusLogToFile {
-				fmt.Fprintf(stderr, "ailter: warning: status listener %s not started: %v\n", want, err)
+				failf(stderr, "warning: status listener %s not started: %v", want, err)
 			}
 		} else {
 			defer func() { _ = l.Close() }()
 			statusAddr = l.Addr().String()
 			entries := make([]status.Entry, len(units))
 			for i, u := range units {
-				entries[i] = status.Entry{Name: u.name, Listen: lns[i].Addr().String(), Upstream: u.upstream, Mode: u.mode, Stats: u.stats}
+				entries[i] = status.Entry{Name: u.name, Listen: lns[i].Addr().String(), Upstream: u.upstream, Mode: u.handler.Mode, Stats: u.stats}
 			}
-			statusSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second,
-				Handler: status.New(status.Options{Version: buildVersion(), Started: started, Entries: entries})}
+			so := status.Options{Version: buildVersion(), Started: started, Entries: entries}
+			if load != nil {
+				so.Reload = (&reloader{load: load, units: live, statusListen: cfgs[0].StatusListen, log: statusLog}).reload
+			}
+			statusSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: status.New(so)}
 			go func() {
 				if err := statusSrv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					statusLog.Warn("status listener stopped", "err", err)
+					statusLog.Warn("status listener stopped", vocab.LogErr, err)
 				}
 			}()
 		}
@@ -367,7 +403,7 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 	code := exitOK
 	select {
 	case err := <-errc:
-		fmt.Fprintln(stderr, "ailter: serve:", err)
+		failf(stderr, "serve: %v", err)
 		code = exitRuntime
 	case <-ctx.Done():
 	}
@@ -378,7 +414,7 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 	}
 	for _, u := range units {
 		if err := u.srv.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			u.log.Error("shutdown", "err", err)
+			u.log.Error("shutdown", vocab.LogErr, err)
 		}
 	}
 	return code
@@ -390,15 +426,13 @@ func checkServe(cfg *config.Config, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	if _, err := cfg.Engine(nil); err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
-	tr, err := netx.New(cfg.Network.Net())
-	if err != nil {
-		fmt.Fprintln(stderr, "ailter: config: network:", err)
+	if err := checkNetwork(cfg); err != nil {
+		failf(stderr, "%v", err)
 		return exitConfig
 	}
-	tr.CloseIdleConnections()
 	if err := netx.BindStatus(cfg.Network.Bind); err != nil {
 		fmt.Fprintln(stderr, "warning: network.bind is not usable now:", err)
 	}
@@ -406,18 +440,29 @@ func checkServe(cfg *config.Config, stderr io.Writer) int {
 	return exitOK
 }
 
+// checkNetwork builds the outbound transport of cfg and drops it again, to
+// find out whether the network settings are usable.
+func checkNetwork(cfg *config.Config) error {
+	tr, err := netx.New(cfg.Network.Net())
+	if err != nil {
+		return fmt.Errorf("config: network: %v", err)
+	}
+	tr.CloseIdleConnections()
+	return nil
+}
+
 func runCheck(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
+	fs := flag.NewFlagSet(string(vocab.CmdCheckConfig), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o config.Overrides
-	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
-	fs.StringVar(&o.Name, "name", "", "named config of the file (required when there are several)")
+	configFlag(fs, &o)
+	nameFlag(fs, &o)
 	if err := fs.Parse(args); err != nil {
 		return exitConfig
 	}
 	cfg, err := config.Load(o, getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	for _, w := range cfg.Warnings() {
@@ -425,7 +470,7 @@ func runCheck(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	}
 	b, err := cfg.Effective()
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	fmt.Fprintln(stdout, string(b))
@@ -439,11 +484,11 @@ func ailterAnswers(addr string) bool {
 		return false
 	}
 	c := &http.Client{Timeout: time.Second}
-	resp, err := c.Get("http://" + addr + "/_ailter/health")
+	resp, err := c.Get("http://" + addr + wire.HealthPath)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-	return resp.StatusCode == http.StatusOK && strings.Contains(string(b), `"status":"ok"`)
+	return resp.StatusCode == http.StatusOK && strings.Contains(string(b), wire.HealthBody)
 }
