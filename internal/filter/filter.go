@@ -125,17 +125,94 @@ func normKey(k string) string {
 	return strings.ReplaceAll(k, "-", "")
 }
 
+// secretQualifiers may follow a secret name in a key without changing its
+// meaning: secret_key, aws_secret_access_key, token_value, private_key_pem.
+// Words such as count, name, type or id are not here: token_count, secret_name,
+// token_type and secret_id are not secrets.
+var secretQualifiers = map[string]bool{
+	"key": true, "value": true, "val": true, "data": true, "access": true,
+	"string": true, "str": true, "text": true, "raw": true, "plain": true, "plaintext": true,
+	"b64": true, "base64": true, "encoded": true, "pem": true,
+}
+
+// isSecretKey reports a key that ends with a secret name ("dbPassword",
+// "x-api-key") or holds one as whole words followed only by qualifiers
+// ("aws_secret_access_key", "client_secret_value", "access_token_value").
 func (e *Engine) isSecretKey(key string) bool {
 	if key == "" {
 		return false
 	}
 	n := normKey(key)
+	var words []string
 	for _, s := range e.secretSuffix {
 		if strings.HasSuffix(n, s) {
 			return true
 		}
+		if !strings.Contains(n, s) {
+			continue
+		}
+		if words == nil {
+			words = splitWords(key)
+		}
+		if secretWords(words, s) {
+			return true
+		}
 	}
 	return false
+}
+
+// secretWords reports whether words[i:j] spell name and every word after j is a qualifier.
+func secretWords(words []string, name string) bool {
+	for i := range words {
+		cat := ""
+		for j := i; j < len(words) && len(cat) < len(name); j++ {
+			cat += words[j]
+			if cat != name {
+				continue
+			}
+			rest := words[j+1:]
+			ok := len(rest) > 0
+			for _, w := range rest {
+				ok = ok && secretQualifiers[w]
+			}
+			if ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// splitWords splits a key into lower-case words at '_', '-', '.', spaces and
+// camelCase boundaries ("AWSSecretAccessKey" -> aws secret access key).
+func splitWords(key string) []string {
+	var words []string
+	start := -1
+	flush := func(end int) {
+		if start >= 0 && end > start {
+			words = append(words, strings.ToLower(key[start:end]))
+		}
+		start = -1
+	}
+	isUpper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	isLower := func(c byte) bool { return c >= 'a' && c <= 'z' }
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		switch {
+		case c == '_' || c == '-' || c == '.' || c == ' ':
+			flush(i)
+			continue
+		case isUpper(c) && start >= 0 && i > 0 &&
+			(isLower(key[i-1]) || key[i-1] >= '0' && key[i-1] <= '9' ||
+				isUpper(key[i-1]) && i+1 < len(key) && isLower(key[i+1])):
+			flush(i)
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	flush(len(key))
+	return words
 }
 
 // opaqueKeys hold data that must go back to upstream byte-for-byte: neither

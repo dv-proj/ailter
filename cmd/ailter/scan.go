@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"text/tabwriter"
 	"unicode/utf8"
@@ -33,6 +34,19 @@ func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	if err != nil {
 		fmt.Fprintln(stderr, "ailter:", err)
 		return exitConfig
+	}
+	if fs.NArg() > 1 {
+		fmt.Fprintln(stderr, "ailter: scan takes at most one file argument")
+		return exitConfig
+	}
+	if fs.NArg() == 1 && fs.Arg(0) != "-" {
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			fmt.Fprintln(stderr, "ailter:", err)
+			return exitRuntime
+		}
+		defer f.Close()
+		stdin = f
 	}
 	in, err := io.ReadAll(stdin)
 	if err != nil {
@@ -70,11 +84,14 @@ func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	}
 	fmt.Fprintln(tw, hdr)
 	text := string(in)
+	lc := newLineCol(text)
 	for _, it := range items {
 		loc := it.Path
 		if !*asJSON {
-			line, col := lineCol(text, it.Offset)
+			line, col := lc.at(it.Offset)
 			loc = fmt.Sprintf("%d:%d", line, col)
+		} else if loc == "" {
+			loc = "-"
 		}
 		row := fmt.Sprintf("%s\t%s\t%s\t%d\t%s", it.Entity, it.Label, loc, it.Len, it.Action)
 		if *show {
@@ -89,17 +106,32 @@ func runScan(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	return exitOK
 }
 
-// lineCol converts a byte offset to a 1-based line and rune column.
-func lineCol(text string, off int) (int, int) {
-	if off > len(text) {
-		off = len(text)
+// lineCounter converts ascending byte offsets to 1-based line and rune
+// column in one pass over the text. A smaller offset than the previous one
+// restarts the scan.
+type lineCounter struct {
+	text      string
+	pos, line int
+	start     int
+}
+
+func newLineCol(text string) *lineCounter { return &lineCounter{text: text, line: 1} }
+
+func (c *lineCounter) at(off int) (int, int) {
+	if off > len(c.text) {
+		off = len(c.text)
 	}
-	line, start := 1, 0
-	for i := 0; i < off; i++ {
-		if text[i] == '\n' {
-			line++
-			start = i + 1
+	if off < c.pos {
+		c.pos, c.line, c.start = 0, 1, 0
+	}
+	for ; c.pos < off; c.pos++ {
+		if c.text[c.pos] == '\n' {
+			c.line++
+			c.start = c.pos + 1
 		}
 	}
-	return line, utf8.RuneCountInString(text[start:off]) + 1
+	return c.line, utf8.RuneCountInString(c.text[c.start:off]) + 1
 }
+
+// lineCol converts a byte offset to a 1-based line and rune column.
+func lineCol(text string, off int) (int, int) { return newLineCol(text).at(off) }

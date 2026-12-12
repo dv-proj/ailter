@@ -2,6 +2,7 @@ package filter
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -169,14 +170,18 @@ func (w *walker) run() []byte {
 				w.stack[n-1].idx++
 				w.stack[n-1].needVal = false
 			}
-			if w.numbers && c >= '0' && c <= '9' {
-				j := i
-				for j < len(body) && body[j] >= '0' && body[j] <= '9' {
-					j++
+			if w.numbers && (c == '-' || c >= '0' && c <= '9') {
+				// consume the whole number token, so that the digits of a
+				// fraction or an exponent are never taken for an integer
+				j, plain := i, true
+				for ; j < len(body) && isNumberByte(body[j]); j++ {
+					if body[j] < '0' || body[j] > '9' {
+						plain = false
+					}
 				}
-				// a long plain integer (INN, phone, card); fractions and exponents stay numbers
-				if j-i >= minScanDigits && (j == len(body) || !strings.ContainsRune(".eE", rune(body[j]))) &&
-					(i == 0 || body[i-1] != '-') {
+				// a long plain integer (INN, phone, card); negative numbers,
+				// fractions and exponents stay numbers
+				if plain && j-i >= minScanDigits {
 					cur = lit{Start: i, End: j, Str: string(body[i:j]), Key: w.nearestKey()}
 					if ns, changed := w.fn(&cur); changed {
 						if out == nil {
@@ -197,6 +202,10 @@ func (w *walker) run() []byte {
 		return body
 	}
 	return append(out, body[last:]...)
+}
+
+func isNumberByte(c byte) bool {
+	return c >= '0' && c <= '9' || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'
 }
 
 // nearestKeyAbove is the nearest key of the containers around an object key.
@@ -343,13 +352,18 @@ func (s *Session) redactLit(l *lit, w *walker) (string, bool) {
 		r := s.redact(l.Str, false)
 		return r, r != l.Str
 	}
-	if e.skipKeys[l.Key] || opaqueKeys[l.Key] { // 1. skip key
+	// 1. skip key; skip keys name protocol fields, so they hold only in the
+	// request itself, not in JSON embedded in a string (a file, tool arguments)
+	if (w.depth == 0 && e.skipKeys[l.Key]) || opaqueKeys[l.Key] {
 		return "", false
 	}
 	str := l.Str
 	secret := e.secretRule >= 0 && e.isSecretKey(l.Key) &&
 		len(str) >= e.opts.KeyMinLen && !s.isPlaceholder(str) // 2. secret key (before the binary skip)
-	if !secret && isBinary(str, e.opts.SkipBase64Min) { // 3. binary
+	if !secret && isBinary(str, e.opts.SkipBase64Min) { // 3. binary, unless it is an encoded PEM block
+		if dec, ok := decodePEMBase64(str); ok {
+			return s.redactEncoded(str, dec)
+		}
 		return "", false
 	}
 	if !secret && w.depth < e.opts.EmbeddedDepth { // 4. embedded JSON
@@ -363,6 +377,69 @@ func (s *Session) redactLit(l *lit, w *walker) (string, bool) {
 	}
 	r := s.redact(str, secret) // 5. scan
 	return r, r != str
+}
+
+// pemProbe is how many base64 characters are decoded to look for a PEM header.
+const pemProbe = 88 // 66 bytes
+
+// decodePEMBase64 decodes a base64 blob (standard alphabet, line breaks and
+// padding allowed) whose first bytes contain a PEM header ("-----BEGIN").
+func decodePEMBase64(s string) (string, bool) {
+	clean := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c != '\r' && c != '\n' {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) < pemProbe {
+		return "", false
+	}
+	head := make([]byte, base64.RawStdEncoding.DecodedLen(pemProbe))
+	n, _ := base64.RawStdEncoding.Decode(head, bytes.TrimRight(clean[:pemProbe], "="))
+	if !bytes.Contains(head[:n], []byte("-----BEGIN")) {
+		return "", false
+	}
+	clean = bytes.TrimRight(clean, "=")
+	out := make([]byte, base64.RawStdEncoding.DecodedLen(len(clean)))
+	n, _ = base64.RawStdEncoding.Decode(out, clean) // a broken tail keeps the decoded head
+	return string(out[:n]), true
+}
+
+// redactEncoded scans the decoded text of a base64 blob. If a finding covers a
+// PEM header, the whole blob is replaced by the placeholder of its rule (an
+// encoded private key becomes [PRIVATE_KEY_n]); findings elsewhere, such as
+// generic templates in the body of a certificate, leave the blob skipped.
+func (s *Session) redactEncoded(str, decoded string) (string, bool) {
+	if s.expired() {
+		return "", false
+	}
+	spans, ok := s.e.resolveCached(s, decoded, false)
+	if !ok {
+		return "", false
+	}
+	best, found := span{}, false
+	for _, sp := range spans {
+		if !strings.Contains(decoded[sp.Start:sp.End], "-----BEGIN") {
+			continue
+		}
+		if !found || s.e.rules[sp.Rule].Priority > s.e.rules[best.Rule].Priority {
+			best, found = sp, true
+		}
+	}
+	if !found {
+		return "", false
+	}
+	best.Start, best.End = 0, len(str)
+	r := &s.e.rules[best.Rule]
+	name := r.Mod.Name()
+	s.Findings[name]++
+	if best.Action == ActionBlock {
+		s.markBlocked(name)
+	}
+	if s.WantItems || best.Action == ActionBlock {
+		s.record(r, best, name, str)
+	}
+	return s.placeholder(r.Label, str), true
 }
 
 func isBase64Byte(c byte) bool {

@@ -97,7 +97,6 @@ func TestPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"AILTER_LISTEN": "127.0.0.1:2222", "AILTER_UPSTREAM": "https://env.example"}
-	getenv := func(k string) string { return env[k] }
 	cases := []struct {
 		name   string
 		o      config.Overrides
@@ -118,7 +117,6 @@ func TestPrecedence(t *testing.T) {
 		if e == nil {
 			e = map[string]string{}
 		}
-		_ = getenv
 		cfg, err := config.Load(c.o, func(k string) string { return e[k] })
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"reflect"
 	"regexp"
@@ -203,7 +205,7 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	}
 	for i := range out {
 		for j := i + 1; j < len(out); j++ {
-			if out[i].Listen == out[j].Listen {
+			if listenOverlap(out[i].Listen, out[j].Listen) {
 				return nil, fmt.Errorf("config: %q and %q listen on the same address %s", out[i].name, out[j].name, out[i].Listen)
 			}
 		}
@@ -299,4 +301,45 @@ func (c *Config) Explain() ([]Value, error) {
 	}
 	walk(nil, m)
 	return out, nil
+}
+
+// listenOverlap reports whether two listen addresses would bind the same
+// socket: same port and the same host after resolving localhost, or either
+// host is a wildcard.
+func listenOverlap(a, b string) bool {
+	ha, pa, ea := splitListen(a)
+	hb, pb, eb := splitListen(b)
+	if ea != nil || eb != nil {
+		return a == b
+	}
+	if pa != pb || pa == 0 { // port 0 picks a free port each time
+		return false
+	}
+	return ha == hb || ha == "" || hb == ""
+}
+
+// splitListen returns a canonical host ("" for a wildcard) and the numeric port.
+func splitListen(addr string) (string, int, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", 0, err
+	}
+	n, err := net.LookupPort("tcp", port)
+	if err != nil {
+		return "", 0, err
+	}
+	if strings.EqualFold(host, "localhost") {
+		return "127.0.0.1", n, nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsUnspecified() {
+			return "", n, nil
+		}
+		return ip.String(), n, nil
+	}
+	if host == "" {
+		return "", n, nil
+	}
+	return strings.ToLower(host), n, nil
 }

@@ -187,7 +187,7 @@ func runTask(cmd string, args []string, stdout, stderr io.Writer, getenv func(st
 	s := newScheduler()
 	if s == nil {
 		fmt.Fprintf(stderr, "ailter: %s is only supported on Windows\n", cmd)
-		return exitConfig
+		return exitRuntime
 	}
 	return runTaskWith(s, cmd, args, stdout, stderr, getenv)
 }

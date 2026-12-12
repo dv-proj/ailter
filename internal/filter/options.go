@@ -12,7 +12,7 @@ const DefaultPlaceholder = "[{LABEL}_{N}]"
 // Default key lists (spec 6.2).
 var (
 	DefaultSkipKeys   = []string{"model", "role", "type", "id", "tool_use_id", "tool_call_id", "media_type", "stop_reason", "signature", "thinking"}
-	DefaultSecretKeys = []string{"password", "passwd", "pwd", "secret", "apikey", "accesstoken", "refreshtoken", "privatekey", "authorization", "token", "credentials"}
+	DefaultSecretKeys = []string{"password", "passwd", "pwd", "secret", "apikey", "accesstoken", "refreshtoken", "privatekey", "accesskey", "signingkey", "authorization", "token", "credentials"}
 )
 
 // Options configure the engine and the JSON walker.

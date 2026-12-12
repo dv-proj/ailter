@@ -28,7 +28,8 @@ type template struct {
 }
 
 // streamKeys are JSON keys whose string values arrive in deltas.
-// (thinking is opaque and never restored.)
+// (thinking is opaque and never restored; the Responses API "delta" string
+// is handled apart, by event type.)
 var streamKeys = map[string]bool{"text": true, "content": true,
 	"reasoning_content": true, "partial_json": true, "arguments": true}
 
@@ -57,8 +58,9 @@ func (s *Session) NewRestorer() *Restorer {
 	return r
 }
 
-func (r *Restorer) restore(key, s string) string {
-	if innerJSONKeys[key] {
+// restore replaces placeholders; inner is set for JSON text inside a string.
+func (r *Restorer) restore(inner bool, s string) string {
+	if inner {
 		return r.escaped.Replace(s)
 	}
 	return r.plain.Replace(s)
@@ -78,7 +80,7 @@ func (r *Restorer) RestoreJSON(body []byte) []byte {
 		if opaqueKeys[l.Key] {
 			return "", false
 		}
-		n := r.restore(l.Key, l.Str)
+		n := r.restore(innerJSONKeys[l.Key], l.Str)
 		return n, n != l.Str
 	})
 }
@@ -168,30 +170,44 @@ func (r *Restorer) event(lines []string) (pre []string, out []string) {
 	}
 	head := append(append([]string{}, lines[:di]...), lines[di+1:]...)
 	stop := false
+	// Responses API events (Codex CLI) carry the text of a delta in the string
+	// "delta"; their other events hold complete text and are never held back.
+	respType := ""
+	if strings.Contains(data, `"response.`) {
+		if t := eventType(data); strings.HasPrefix(t, "response.") {
+			respType = t
+		}
+	}
+	respDelta := strings.HasSuffix(respType, ".delta")
 	res := mapStrings([]byte(data), func(l *lit) (string, bool) {
 		if l.IsKey {
 			n := r.plain.Replace(l.Str)
 			return n, n != l.Str
 		}
-		if l.Key == "type" && (l.Str == "content_block_stop" || l.Str == "message_stop" || l.Str == "message_delta") {
+		if l.Key == "type" && isStopEvent(l.Str) {
 			stop = true
 		}
 		if opaqueKeys[l.Key] {
 			return "", false
 		}
-		if !streamKeys[l.Key] {
-			n := r.restore(l.Key, l.Str)
+		ck, inner := l.Key, innerJSONKeys[l.Key]
+		switch {
+		case respDelta && l.Key == "delta":
+			// one carry per event type; tool-call arguments are JSON text
+			ck, inner = "delta:"+respType, strings.Contains(respType, "arguments")
+		case respType != "" || !streamKeys[l.Key]:
+			n := r.restore(inner, l.Str)
 			return n, n != l.Str
 		}
-		s := r.carry[l.Key] + l.Str
+		s := r.carry[ck] + l.Str
 		keep := r.heldSuffix(s)
 		if keep != "" {
-			r.carry[l.Key] = keep
-			r.tmpl[l.Key] = template{head: head, prefix: data[:l.Start], suffix: data[l.End:]}
+			r.carry[ck] = keep
+			r.tmpl[ck] = template{head: head, prefix: data[:l.Start], suffix: data[l.End:]}
 		} else {
-			delete(r.carry, l.Key)
+			delete(r.carry, ck)
 		}
-		n := r.restore(l.Key, s[:len(s)-len(keep)])
+		n := r.restore(inner, s[:len(s)-len(keep)])
 		return n, n != l.Str
 	})
 	if stop {
@@ -199,6 +215,27 @@ func (r *Restorer) event(lines []string) (pre []string, out []string) {
 	}
 	out = append(append([]string{}, head...), "data: "+string(res))
 	return pre, out
+}
+
+// isStopEvent reports event types after which held-back text is flushed:
+// the end of an Anthropic content block or message, the end of a Responses API
+// output part ("response.output_text.done") or of the whole response.
+func isStopEvent(t string) bool {
+	switch t {
+	case "content_block_stop", "message_stop", "message_delta",
+		"response.completed", "response.failed", "response.incomplete":
+		return true
+	}
+	return strings.HasPrefix(t, "response.") && strings.HasSuffix(t, ".done")
+}
+
+// eventType returns the top-level "type" of an event payload.
+func eventType(data string) string {
+	var ev struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal([]byte(data), &ev)
+	return ev.Type
 }
 
 // flush emits held-back text as synthetic events built from the last delta event.

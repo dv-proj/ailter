@@ -96,3 +96,73 @@ func TestFlatFileHint(t *testing.T) {
 		t.Errorf("no hint: %v", err)
 	}
 }
+
+func TestListenOverlap(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"127.0.0.1:8787", "127.0.0.1:8787", true},
+		{"127.0.0.1:18795", "localhost:18795", true},
+		{"LOCALHOST:18795", "127.0.0.1:18795", true},
+		{"0.0.0.0:18795", "127.0.0.1:18795", true},
+		{":18795", "localhost:18795", true},
+		{"127.0.0.1:18795", "127.0.0.1:18796", false},
+		{"127.0.0.1:18795", "[::1]:18795", false},
+		{"127.0.0.1:0", "127.0.0.1:0", false},
+	} {
+		if got := listenOverlap(c.a, c.b); got != c.want {
+			t.Errorf("%s vs %s: got %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestSameListenResolved(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	body := `{"a":{"listen":"127.0.0.1:18795"},"b":{"listen":"localhost:18795"}}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadAll(Overrides{Config: p}, func(string) string { return "" })
+	if err == nil || !strings.Contains(err.Error(), "same address") {
+		t.Errorf("err %v", err)
+	}
+}
+
+func TestOffModuleParamsValidated(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	body := `{"a":{"modules":{"phone":{"action":"off","params":{"min_digits":0}}}}}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadAll(Overrides{Config: p}, func(string) string { return "" })
+	if err == nil {
+		_, err = cfg[0].Engine(nil)
+	}
+	if err == nil || !strings.Contains(err.Error(), "min_digits") {
+		t.Errorf("err %v", err)
+	}
+}
+
+func TestEffectiveMasksUpstreamAndEmptySlices(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	body := `{"a":{"upstream":"https://user:pw@api.example.com"}}`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(Overrides{Config: p}, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := cfg.Effective()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	if strings.Contains(out, "user:pw") || !strings.Contains(out, "https://***@api.example.com") {
+		t.Errorf("upstream not masked:\n%s", out)
+	}
+	if strings.Contains(out, "null") {
+		t.Errorf("null in effective config:\n%s", out)
+	}
+}

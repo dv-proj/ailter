@@ -272,6 +272,7 @@ func newTransport(o Options, lookup func(string) ([]netip.Addr, error)) (*http.T
 	t := &http.Transport{
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,

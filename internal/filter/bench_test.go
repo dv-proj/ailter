@@ -1,7 +1,6 @@
 package filter_test
 
 import (
-	"bytes"
 	"io"
 	"os"
 	"strings"
@@ -82,5 +81,4 @@ func BenchmarkStreamRestore(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	_ = bytes.MinRead
 }

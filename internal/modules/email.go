@@ -62,8 +62,20 @@ func isRemoteUser(text string, s, e int) bool {
 		return true
 	}
 	if e+1 < len(text) && text[e] == ':' {
-		c := text[e+1]
-		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '~' || c == '.' || c == '/'
+		// scp-style needs a path after the colon: org/repo, ~/x, ./x, /x, repo.git.
+		// "bob@example.com:please reply" is an address followed by text.
+		rest := text[e+1:]
+		if i := strings.IndexAny(rest, " \t\r\n"); i >= 0 {
+			rest = rest[:i]
+		}
+		if rest == "" {
+			return false
+		}
+		switch rest[0] {
+		case '~', '.', '/':
+			return true
+		}
+		return strings.Contains(rest, "/") || strings.HasSuffix(rest, ".git")
 	}
 	return false
 }

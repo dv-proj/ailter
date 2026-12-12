@@ -16,7 +16,14 @@ type ipParams struct {
 var (
 	ip4Re = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 
-	docRanges = []netip.Prefix{
+	// localRanges are non-public ranges that skip_private lets through besides
+	// what netip classifies as private/loopback/link-local: documentation
+	// ranges and 100.64.0.0/10 (RFC 6598 shared address space, CGNAT, used by
+	// Tailscale and carrier NAT; not routable on the internet, so like RFC 1918).
+	// A four-part version string such as 1.2.3.4 is indistinguishable from a
+	// public address without context, so it is masked (no context heuristic).
+	localRanges = []netip.Prefix{
+		netip.MustParsePrefix("100.64.0.0/10"),
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
@@ -102,7 +109,7 @@ func isLocalIP(a netip.Addr) bool {
 	if a.Is4() && a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return true
 	}
-	for _, p := range docRanges {
+	for _, p := range localRanges {
 		if p.Contains(a) {
 			return true
 		}

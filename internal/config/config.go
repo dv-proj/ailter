@@ -392,15 +392,15 @@ func (c *Config) build() error {
 		} else if !labelRe.MatchString(label) {
 			return fmt.Errorf("config: %s.label: %q must match %s", f, label, labelRe)
 		}
+		mod, err := modules.Build(spec.Name, mc.Params)
+		if err != nil {
+			return fmt.Errorf("config: %s.params: %v", f, err)
+		}
 		if act == "off" {
 			continue
 		}
 		if err := claim(f+".label", label, spec.Name); err != nil {
 			return err
-		}
-		mod, err := modules.Build(spec.Name, mc.Params)
-		if err != nil {
-			return fmt.Errorf("config: %s.params: %v", f, err)
 		}
 		al, err := allowFor(f+".allow", mc.Allow, spec.Norm)
 		if err != nil {

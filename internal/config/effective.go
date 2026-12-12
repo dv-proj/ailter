@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"github.com/dv-proj/ailter/internal/modules"
@@ -65,6 +66,7 @@ func (c *Config) Effective() ([]byte, error) {
 		Network: c.Network,
 	}
 	e.Network.Proxy = netx.RedactProxy(c.Network.Proxy)
+	e.Upstream = netx.RedactProxy(c.Upstream)
 	for _, s := range modules.Catalogue() {
 		mc := c.Modules[s.Name]
 		m := effModule{Action: string(s.Action), Priority: s.Priority,
@@ -82,7 +84,7 @@ func (c *Config) Effective() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		m.Params = p
+		m.Params = nonNilSlices(p)
 		e.Modules[s.Name] = m
 	}
 	for _, cu := range c.Custom {
@@ -100,4 +102,21 @@ func (c *Config) Effective() ([]byte, error) {
 		e.Custom = append(e.Custom, ec)
 	}
 	return json.MarshalIndent(e, "", "  ")
+}
+
+// nonNilSlices replaces nil slice fields of a params struct with empty ones,
+// so they print as [] and not null.
+func nonNilSlices(p any) any {
+	v := reflect.ValueOf(p)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Elem().Kind() != reflect.Struct {
+		return p
+	}
+	v = v.Elem()
+	for i := 0; i < v.NumField(); i++ {
+		f := v.Field(i)
+		if f.Kind() == reflect.Slice && f.IsNil() && f.CanSet() {
+			f.Set(reflect.MakeSlice(f.Type(), 0, 0))
+		}
+	}
+	return p
 }

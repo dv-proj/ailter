@@ -50,6 +50,10 @@ var knownTokenPatterns = []knownPat{
 	lit(`\bglpat-[A-Za-z0-9_-]{20,}`, "glpat-"),                         // GitLab
 	lit(`\bnpm_[A-Za-z0-9]{36}\b`, "npm_"),
 	lit(`\bhf_[A-Za-z0-9]{30,}`, "hf_"), // Hugging Face
+	// Underscore keeps a run out of the generic rule, so prefixed formats are
+	// listed: a fixed prefix plus a long tail, which snake_case names never have.
+	lit(`\bgsk_[A-Za-z0-9]{40,}`, "gsk_"),      // Groq
+	lit(`\bdo[por]_v1_[0-9a-f]{64}\b`, "_v1_"), // DigitalOcean
 	{regexp.MustCompile(`\b\d{8,10}:[A-Za-z0-9_-]{35}`), func(t string) bool { // Telegram bot
 		return strings.IndexByte(t, ':') >= 0 && denseDigits(t, 8, 8)
 	}},

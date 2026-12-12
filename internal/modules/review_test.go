@@ -1,6 +1,9 @@
 package modules_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestQuotedSecretWithSpaces(t *testing.T) {
 	run(t, "", []tc{
@@ -38,5 +41,31 @@ func TestEmailNotRemoteUser(t *testing.T) {
 		{`git@github.com:org/repo.git`, `git@github.com:org/repo.git`},
 		{`ssh://git@github.com/org/repo.git`, `ssh://git@github.com/org/repo.git`},
 		{`mail a@b.com: hi`, `mail [EMAIL_1]: hi`},
+		{`bob@example.com:please reply`, `[EMAIL_1]:please reply`},
+		{`git@host:~/repo`, `git@host:~/repo`},
+	})
+}
+
+func TestPrefixedUnderscoreTokens(t *testing.T) {
+	run(t, "", []tc{
+		{"k gsk_" + strings.Repeat("aB3dE5", 8) + " z", "k [TOKEN_1] z"},
+		{"dop_v1_" + strings.Repeat("0a1b2c3d", 8), "[TOKEN_1]"},
+		{"get_user_profile_settings_value_name_long", "get_user_profile_settings_value_name_long"},
+		{"gsk_short", "gsk_short"},
+	})
+}
+
+func TestCGNATNotMasked(t *testing.T) {
+	run(t, "", []tc{
+		{"100.64.0.1 and 100.127.255.254", "100.64.0.1 and 100.127.255.254"},
+		{"100.128.0.1", "[IP_1]"},
+	})
+}
+
+func TestRUContextWordBoundary(t *testing.T) {
+	run(t, "", []tc{
+		{"winner 7707083893", "winner [PHONE_1]"},
+		{"ИНН 7707083893", "ИНН [INN_1]"},
+		{"inn: 7707083893", "inn: [INN_1]"},
 	})
 }

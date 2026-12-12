@@ -7,7 +7,7 @@ Local filtering proxy for AI coding agents and any other Anthropic- or OpenAI-co
 client ──► ailter (127.0.0.1:8787) ──► upstream API
 ```
 
-The full design, defaults and acceptance tests are in [docs/SPEC.md](docs/SPEC.md). This README is a short guide.
+The full design, defaults and acceptance tests are in [docs/SPEC.md](docs/SPEC.md). This README is the user guide; the spec has the full detail.
 
 ## Contents
 
@@ -65,11 +65,13 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](docs/SPEC.m
     - [Remove the background service](#remove-the-background-service)
   - [Go install (any OS)](#go-install-any-os)
   - [Config, log and audit files](#config-log-and-audit-files)
+- [Known issues](#known-issues)
 - [Limits](#limits)
 - [Development](#development)
   - [Tools and tests](#tools-and-tests)
   - [Releases and versions](#releases-and-versions)
   - [Adding an entity (Go code)](#adding-an-entity-go-code)
+- [License](#license)
 
 ## Installation
 
@@ -251,7 +253,7 @@ ailter status [-config f]                    # installed / running / health chec
 ailter uninstall                             # stop and remove the task
 ```
 
-`install` needs no administrator rights: it creates a per-user task that runs `ailter serve` hidden at **logon** (not at boot), restarts it after a crash and has no time limit. Use `-now` to start it immediately. Run it from the final location of `ailter.exe`; moving the file later requires running `install` again.
+`install` needs no administrator rights: it creates a per-user task that runs `ailter serve` at **logon** (not at boot), restarts it after a crash and has no time limit. Use `-now` to start it immediately. Run it from the final location of `ailter.exe`; moving the file later requires running `install` again.
 
 - Config: `%APPDATA%\ailter\config.json`; created only if missing (with `{"default":{"log":{"path":"<log file>"}}}`, other settings default), never overwritten. Set `upstream` and the rest there. If an existing config has no `log.path`, `install` prints a hint to add it.
 - Log: `%LOCALAPPDATA%\ailter\ailter.log` (`-log` changes it; it is written as `log.path` into a new config). It is rotated by size: 10 MB, 3 old files kept (`ailter.log.1` to `.3`); see `log.max_mb` and `log.keep`.
@@ -370,13 +372,14 @@ Optional on Linux: add `ExecStartPre=%h/.local/bin/ailter serve -check -config %
 
 ```
 ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
-ailter scan [-config f] [-name n] [-json] [-show] < input    # redacted text to stdout, findings table to stderr
+ailter scan [-config f] [-name n] [-json] [-show] [file]     # redacted text to stdout, findings table to stderr
 ailter check-config [-config f] [-name n]                    # validate; print the effective config with defaults
 ailter version                                               # the version (also -version)
+ailter help                                                  # all commands (also -h, --help)
 ```
 
-- `scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value (local-only output for tuning). `-json` treats the input as a request body.
-- Exit codes: 0 ok, 1 runtime error, 2 config error, 3 (`scan` only) something would be blocked.
+- `scan` reads the file given after the flags, or stdin when there is no file or the file is `-` (so `ailter scan notes.md` also works in Windows PowerShell, where `<` is not available). It prints `entity  label  line:col  len  action` per finding. `-show` adds the original value (local-only output for tuning). `-json` treats the input as a request body.
+- Exit codes: 0 ok, 1 runtime error (including a port that is already in use and `install`/`uninstall`/`status` on a non-Windows OS), 2 config or flag error, 3 (`scan` only) something would be blocked.
 - Without a subcommand the program runs `serve`.
 - `-check` validates the config together with the flags and environment exactly as `serve` would at start (including the regexes and the `network` block), prints `config ok` and exits with 0, or with 2 and the field name. It does not listen and does not open the log or audit files. Use it before a restart or as `ExecStartPre` in a service.
 - `GET /_ailter/health` returns `200 {"status":"ok"}` and is never forwarded.
@@ -522,11 +525,11 @@ Names, addresses and company names are not detected automatically. Add them to `
 - Use a non-capturing group `(?:...)` in patterns. With a capture group `(...)` only the group is replaced, not the whole match.
 - `\b` in RE2 knows only ASCII letters, so it does not work next to Cyrillic. Do not rely on it there.
 - `"action": "block"` rejects a request that contains the value (403) instead of replacing it.
-- Test it on your own text: `ailter scan -config <file> -show < notes.md` (add `-name <name>` if the file has several configs). The exit code and the table show what would be found.
+- Test it on your own text: `ailter scan -config <file> -show notes.md` (add `-name <name>` if the file has several configs). The exit code and the table show what would be found.
 
 ### JSON requests
 
-Strings are scanned one by one with these rules: values under `json.skip_keys` at any nesting level (`model`, `role`, `type`, `id`, `tool_use_id`, ...) and base64/data-URI blobs are not touched; values under secret keys (`password`, `apiKey`, `authorization`, ...) are redacted as a whole, even when they look like base64; plain JSON integers of 10 or more digits (INN, phone, card) are scanned too and become strings when redacted; JSON embedded in strings (OpenAI `function.arguments`) is parsed and scanned. `thinking` and `signature` are opaque: sent and shown unchanged, never restored.
+Strings are scanned one by one with these rules: values under `json.skip_keys` (`model`, `role`, `type`, `id`, `tool_use_id`, ...) in the request structure and base64/data-URI blobs are not touched (inside JSON that arrives as a string, such as the content of a file the agent read, `skip_keys` do not apply, so a phone under `id` is found there); values under secret keys (`password`, `apiKey`, `authorization`, ...) are redacted as a whole, even when they look like base64 (a name counts as secret also with a qualifier after the root, such as `secret_key`, `aws_secret_access_key` or `token_value`; `token_count` and `max_tokens` do not); a base64 blob that decodes to a PEM private key is redacted too; plain JSON integers of 10 or more digits (INN, phone, card) are scanned too and become strings when redacted; JSON embedded in strings (OpenAI `function.arguments`) is parsed and scanned. `thinking` and `signature` are opaque: sent and shown unchanged, never restored.
 
 ### Several configs in one file
 
@@ -721,6 +724,17 @@ Uninstalling does not remove your config, log and audit files (except the defaul
 - Linux and macOS: `rm -r ~/.config/ailter ~/.local/state/ailter`.
 - macOS service log: `rm ~/Library/Logs/ailter.log`.
 
+## Known issues
+
+These are limits of the current version that are rare or hard to remove. Each one is deliberate or not yet fixed; none breaks a request.
+
+- **Numbers come back as strings.** A JSON integer of 10 or more digits that was redacted goes upstream as a string (`"[PHONE_1]"`). The response restores the digits, but the field stays a string, so a tool that expects a number may get another type. `min_digits` does not apply to JSON numbers: an integer shorter than 10 digits is never scanned.
+- **Unquoted `key=value` secrets.** `DB_PASSWORD=correct horse battery staple` (a value with spaces and no quotes) is cut at the first word or not found; a value shorter than 8 characters is not found. Quote the value or add a `custom` entity.
+- **Base64 blobs.** A string of 256 or more base64 characters is skipped as a blob, except under a secret key or when it decodes to a PEM block. A secret that is base64-encoded in some other way (a token inside an encoded JSON file) is not found.
+- **Console window of the background task (Windows).** The task made by `install` runs a console program. Task Scheduler marks the task hidden, which hides it in the Task Scheduler window, not the console, so a console window may stay open after logon. Closing that window stops the proxy. This was not verified on every Windows version.
+- **Version-like strings.** A four-part number such as `1.2.3.4` is read as an IP address when the `ip` module is on. The shared address space `100.64.0.0/10` is treated as private and kept.
+- **Responses API streams.** Placeholders split across `delta` events of the OpenAI Responses API (Codex CLI) are restored. This was tested on recorded event shapes, not on a real client. Interleaved streams of the same event type share one buffer.
+
 ## Limits
 
 Headers, URL path and query are not scanned or changed. There is no response-side detection, no forward/MITM mode, no hot reload and no fail-open option. See spec section 1.
@@ -768,10 +782,14 @@ The version comes from a git tag `vX.Y.Z`, not from a branch name.
 2. The tag push starts `release.yml`. It tests, builds the archives and both Windows installers, and creates a draft release `vX.Y.Z` with `SHA256SUMS.txt`. Publish the draft by hand on GitHub; a published release is never touched again.
 3. To release by hand, push a tag yourself (`git tag v1.2.0 && git push origin v1.2.0`), or start the workflow "Release" manually and give the version. Pushing the same tag again replaces the draft and its notes.
 
-The release binaries carry the tag as their version: `ailter version`. A build by `go install ...@vX.Y.Z` reports the same; a local build reports `dev`.
+The release binaries carry the tag as their version: `ailter version`. A build by `go install ...@vX.Y.Z` reports the tag (`v0.5.1`); the release archives and installers report it without the `v` (`0.5.1`). A local build reports `dev`, or the nearest tag when it is built from a tagged commit.
 
 The tag token is the repository secret `ACTIONS` (a personal token): tags pushed with the default `GITHUB_TOKEN` do not start other workflows.
 
 ### Adding an entity (Go code)
 
 This is a source change for contributors: it needs Go and a rebuild of `ailter`, it is not a config option (for your own literals and patterns use `custom` in the config). Implement `filter.Module` (`Name`, `Find`; optionally `filter.Prefilter`) in `internal/modules/`, then add a `Spec` to the catalogue in `modules.go` (name, label, priority, normalization for allow lists, params struct with defaults).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

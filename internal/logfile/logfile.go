@@ -41,11 +41,13 @@ func (w *Writer) open() error {
 	if err != nil {
 		return err
 	}
-	_ = f.Chmod(0o600)
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
 		return err
+	}
+	if st.Mode().IsRegular() {
+		_ = f.Chmod(0o600)
 	}
 	w.f, w.size = f, st.Size()
 	return nil

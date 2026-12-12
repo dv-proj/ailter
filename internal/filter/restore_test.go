@@ -2,6 +2,7 @@ package filter_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -163,5 +164,76 @@ func TestJSONNumbersAndSecretKeyBase64(t *testing.T) {
 	got = string(e.NewSession().RedactJSON([]byte(`{"private_key":"` + blob + `","data":"` + blob + `"}`)))
 	if strings.Contains(got, `"private_key":"`+blob) || !strings.Contains(got, `"data":"`+blob) {
 		t.Errorf("secret key before base64 skip: %.80s", got)
+	}
+}
+
+func respEvent(typ, key, frag string) string {
+	b, _ := json.Marshal(frag)
+	return "event: " + typ + "\ndata: {\"type\":\"" + typ + "\",\"item_id\":\"msg_1\",\"" + key + "\":" + string(b) + "}\n\n"
+}
+
+// Review 2, item 2: the Responses API (Codex CLI) streams text and tool-call
+// arguments in the string "delta".
+func TestRestoreResponsesAPIDelta(t *testing.T) {
+	const text, args = "response.output_text.delta", "response.function_call_arguments.delta"
+	done := "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
+	for _, c := range []struct {
+		name  string
+		in    string
+		want  []string
+		avoid []string
+	}{
+		{"text, 2 events", respEvent(text, "delta", "to [EMA") + respEvent(text, "delta", "IL_1] ok") + done,
+			[]string{respEvent(text, "delta", "to ") + respEvent(text, "delta", "ivan@example.com ok") + done}, nil},
+		{"text, 3 events", respEvent(text, "delta", "a [EM") + respEvent(text, "delta", "AIL") + respEvent(text, "delta", "_1] b") + done,
+			[]string{respEvent(text, "delta", "ivan@example.com b")}, []string{"[EM", "AIL"}},
+		{"arguments, 2 events", respEvent(args, "delta", `{"to":"[EMA`) + respEvent(args, "delta", `IL_1]","p":"[TOK`) +
+			respEvent(args, "delta", `EN_1]"}`) + done,
+			[]string{`"delta":"ivan@example.com\",\"p\":\""`,
+				`"delta":"ab\\\\cdefghij\"}"`}, []string{"[EMA", "[TOK"}},
+		{"held text flushed before done", respEvent(text, "delta", "x [") +
+			respEvent("response.output_text.done", "text", "x [") + done,
+			[]string{respEvent(text, "delta", "x ") + respEvent(text, "delta", "[") +
+				respEvent("response.output_text.done", "text", "x [")}, nil},
+		{"done events restored whole", respEvent("response.output_text.done", "text", "to [EMAIL_1]") +
+			respEvent("response.function_call_arguments.done", "arguments", `{"p":"[TOKEN_1]"}`),
+			[]string{`"text":"to ivan@example.com"`, `"arguments":"{\"p\":\"ab\\\\cdefghij\"}"`}, nil},
+		{"other events unaffected", respEvent("response.output_item.added", "delta", "[EMAIL_1] [") +
+			respEvent("response.refusal.delta", "delta", "no [EMAIL_1]"),
+			[]string{respEvent("response.output_item.added", "delta", "ivan@example.com [") +
+				respEvent("response.refusal.delta", "delta", "no ivan@example.com")}, nil},
+	} {
+		s := engine(t, "").NewSession()
+		s.Redact(`ivan@example.com password = ab\cdefghij`)
+		var out bytes.Buffer
+		if err := s.NewRestorer().Stream(strings.NewReader(c.in), &out); err != nil {
+			t.Fatal(err)
+		}
+		got := out.String()
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: missing %q\ngot:\n%s", c.name, w, got)
+			}
+		}
+		for _, a := range c.avoid {
+			if strings.Contains(got, a) {
+				t.Errorf("%s: left %q\ngot:\n%s", c.name, a, got)
+			}
+		}
+	}
+}
+
+// Chat Completions keeps its object "delta": the strings inside are carried by their own keys.
+func TestRestoreChatCompletionsDelta(t *testing.T) {
+	s := engine(t, "").NewSession()
+	s.Redact("ivan@example.com")
+	in := "data: {\"choices\":[{\"delta\":{\"content\":\"to [EMA\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"IL_1] ok\"}}]}\n\ndata: [DONE]\n\n"
+	var out bytes.Buffer
+	if err := s.NewRestorer().Stream(strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, `"content":"ivan@example.com ok"`) || strings.Contains(got, "[EMA") {
+		t.Errorf("got:\n%s", got)
 	}
 }

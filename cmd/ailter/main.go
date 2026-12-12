@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -56,6 +57,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
 		args = []string{"version"}
 	}
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "-help") {
+		args = []string{"help"}
+	}
 	cmd := "serve"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = args[0], args[1:]
@@ -73,7 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		fmt.Fprintln(stdout, "ailter", buildVersion())
 		return exitOK
 	case "help":
-		usage(stderr)
+		usage(stdout)
 		return exitOK
 	}
 	fmt.Fprintf(stderr, "ailter: unknown command %q\n", cmd)
@@ -84,7 +88,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage:
   ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
-  ailter scan [-config f] [-name n] [-json] [-show] < input
+  ailter scan [-config f] [-name n] [-json] [-show] [file]   (no file or "-": read stdin)
   ailter check-config [-config f] [-name n]
   ailter install [-config f] [-log f] [-now]   (Windows: run at logon via Task Scheduler)
   ailter uninstall
@@ -137,7 +141,9 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		}
 		return exitOK
 	}
-	return serveAll(cfgs, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serveAll(ctx, cfgs, stderr, nil)
 }
 
 // printExplain writes "path = value  (source)" lines, aligned.
@@ -162,8 +168,10 @@ func printExplain(w io.Writer, cfg *config.Config, header bool) error {
 	return nil
 }
 
-// serveAll runs one listener per config in this process until a signal or an error.
-func serveAll(cfgs []*config.Config, stderr io.Writer) int {
+// serveAll runs one listener per config in this process until ctx is done or
+// a listener fails. ready, if not nil, receives the bound addresses once all
+// listeners are open.
+func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, ready func([]net.Addr)) int {
 	logs := map[string]io.Writer{}
 	audits := map[string]*audit.Writer{}
 	logSets := map[string]config.LogConfig{}
@@ -175,8 +183,9 @@ func serveAll(cfgs []*config.Config, stderr io.Writer) int {
 		}
 	}()
 	type unit struct {
-		srv *http.Server
-		log *slog.Logger
+		srv      *http.Server
+		log      *slog.Logger
+		announce func()
 	}
 	var units []unit
 	for _, cfg := range cfgs {
@@ -235,19 +244,20 @@ func serveAll(cfgs []*config.Config, stderr io.Writer) int {
 			return exitConfig
 		}
 		closers = append(closers, tr.CloseIdleConnections)
-		log.Info("ailter started", "listen", cfg.Listen, "upstream", up.String(), "mode", cfg.Mode, "entities", eng.Names())
-		bind := cfg.Network.Bind
-		if bind == "" {
-			bind = "none"
-		}
-		log.Info("network", "proxy", netx.RedactProxy(cfg.Network.Proxy), "bind", bind, "dial_timeout_ms", cfg.Network.DialTimeoutMS)
-		if err := netx.BindStatus(cfg.Network.Bind); err != nil {
-			log.Warn("network.bind is not usable now: requests fail until it is", "err", err)
-		}
-		if cfg.Mode == "dry_run" {
-			log.Warn("dry_run: requests are forwarded UNFILTERED")
-		}
-		units = append(units, unit{log: log, srv: &http.Server{
+		units = append(units, unit{log: log, announce: func() {
+			log.Info("ailter started", "listen", cfg.Listen, "upstream", netx.RedactProxy(up.String()), "mode", cfg.Mode, "entities", eng.Names())
+			bind := cfg.Network.Bind
+			if bind == "" {
+				bind = "none"
+			}
+			log.Info("network", "proxy", netx.RedactProxy(cfg.Network.Proxy), "bind", bind, "dial_timeout_ms", cfg.Network.DialTimeoutMS)
+			if err := netx.BindStatus(cfg.Network.Bind); err != nil {
+				log.Warn("network.bind is not usable now: requests fail until it is", "err", err)
+			}
+			if cfg.Mode == "dry_run" {
+				log.Warn("dry_run: requests are forwarded UNFILTERED")
+			}
+		}, srv: &http.Server{
 			Addr:              cfg.Listen,
 			ReadHeaderTimeout: 10 * time.Second,
 			Handler: proxy.New(proxy.Options{
@@ -257,11 +267,34 @@ func serveAll(cfgs []*config.Config, stderr io.Writer) int {
 			}),
 		}})
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	errc := make(chan error, len(units))
+	var lns []net.Listener
+	defer func() {
+		for _, l := range lns {
+			_ = l.Close()
+		}
+	}()
 	for _, u := range units {
-		go func() { errc <- u.srv.ListenAndServe() }()
+		l, err := net.Listen("tcp", u.srv.Addr)
+		if err != nil {
+			u.log.Error("listen", "addr", u.srv.Addr, "err", err)
+			fmt.Fprintln(stderr, "ailter: serve:", err)
+			return exitRuntime
+		}
+		lns = append(lns, l)
+	}
+	for _, u := range units {
+		u.announce()
+	}
+	if ready != nil {
+		addrs := make([]net.Addr, len(lns))
+		for i, l := range lns {
+			addrs[i] = l.Addr()
+		}
+		ready(addrs)
+	}
+	errc := make(chan error, len(units))
+	for i, u := range units {
+		go func() { errc <- u.srv.Serve(lns[i]) }()
 	}
 	code := exitOK
 	select {

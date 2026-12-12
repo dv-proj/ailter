@@ -3,6 +3,7 @@ package modules
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dv-proj/ailter/internal/filter"
@@ -85,7 +86,10 @@ func (m *ruModule) find(text string, w window) []filter.Match {
 	return out
 }
 
-// hasContext looks for a keyword in the contextBytes before start.
+// hasContext looks for a keyword in the contextBytes before start. A keyword
+// must start at a word boundary ("winner" is not "inn"); short keywords must
+// also end at one, longer ones may carry an ending (паспорта). RE2 has no \b for
+// Cyrillic, so the neighbours are checked as runes.
 func (m *ruModule) hasContext(text string, start int) bool {
 	from := start - contextBytes
 	if from < 0 {
@@ -96,11 +100,41 @@ func (m *ruModule) hasContext(text string, start int) bool {
 	}
 	w := strings.ToLower(text[from:start])
 	for _, c := range m.ctx {
-		if strings.Contains(w, c) {
+		short := utf8.RuneCountInString(c) <= 5
+		for off := 0; ; {
+			i := strings.Index(w[off:], c)
+			if i < 0 {
+				break
+			}
+			i += off
+			off = i + 1
+			for off < len(w) && !utf8.RuneStart(w[off]) {
+				off++
+			}
+			var before rune = -1
+			if i > 0 {
+				before, _ = utf8.DecodeLastRuneInString(w[:i])
+			} else if from > 0 {
+				before, _ = utf8.DecodeLastRuneInString(text[:from])
+			}
+			if before >= 0 && isCtxWordRune(before, true) {
+				continue
+			}
+			if short && i+len(c) < len(w) {
+				after, _ := utf8.DecodeRuneInString(w[i+len(c):])
+				if isCtxWordRune(after, false) {
+					continue
+				}
+			}
 			return true
 		}
 	}
 	return false
+}
+
+// isCtxWordRune: a letter or underscore (and a digit before the word) glues to a keyword.
+func isCtxWordRune(r rune, digits bool) bool {
+	return r == '_' || unicode.IsLetter(r) || digits && unicode.IsDigit(r)
 }
 
 func buildRUPassport(a any) (filter.Module, error) {

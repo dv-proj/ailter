@@ -1,6 +1,6 @@
 # ailter: sensitive-data filtering specification
 
-Status: implementation-ready draft. Extends the current code (`cmd/ailter`, `internal/{filter,modules,proxy}`); every existing behaviour not mentioned here stays as it is.
+Status: describes the implemented design (`cmd/ailter`, `internal/*`). The README is the user guide; this spec is the reference for behaviour, fields and defaults. Sections 2, 14 and 15 are kept as history.
 
 ## 1. Goals and non-goals
 
@@ -16,7 +16,9 @@ Non-goals (with reasons)
 - No forward/MITM proxy mode, one process serves every named config of the file (one listener each, see 4.1), no hot reload (restarting is cheap).
 - No NER: person names, postal addresses and company names are not detected automatically. Use `custom` literals for known names (section 4.3).
 
-## 2. Changes against the current code (summary)
+## 2. Changes against the original code (summary, historical)
+
+The "Now" column describes the code before this work.
 
 | Area | Now | Spec |
 |---|---|---|
@@ -32,12 +34,14 @@ Non-goals (with reasons)
 ## 3. Architecture
 
 ```
-cmd/ailter        flags, env, subcommands (serve | scan | check-config)
+cmd/ailter        flags, env, subcommands (serve | scan | check-config | install | uninstall | status | version | help)
 internal/config      load, defaults, validation, effective config dump        (new)
 internal/filter      engine, resolution, sessions, JSON walker, restorer, cache
 internal/modules     built-in entities + custom-entity builder + exclusions
 internal/audit       JSONL audit writer, value fingerprints                   (new)
 internal/proxy       HTTP handling, fail-closed wrapper, error responses, health
+internal/logfile     append-only log file writer (mode 0600) with size-based rotation
+internal/netx        outbound HTTP transport: proxy, interface/IP bind, extra CA file
 ```
 
 Contracts (`internal/filter`):
@@ -96,7 +100,7 @@ Named configs. The file is an object of named configs (top-level key = name, val
 | `cache_mb` | int ≥0 | `64` | scan-result cache (section 11); `0` turns it off |
 | `allow` | []string | `[]` | global allow list, applies to every entity (section 5.2) |
 | `exclude` | []string | `["uuid","hex_hash"]` | built-in exclusions; also available: `iso_date`, `semver` |
-| `json.skip_keys` | []string | see 6.2 | values under these keys are not scanned |
+| `json.skip_keys` | []string | see 6.2 | values under these keys are not scanned (top level structure only) |
 | `json.secret_keys` | []string | see 6.2 | string values under these keys are redacted as a whole as `token` |
 | `json.skip_base64_min` | int | `256` | `0` turns off skipping base64 blobs |
 | `json.embedded_depth` | int 0..5 | `3` | parse JSON found inside strings |
@@ -197,6 +201,7 @@ All defaults are `redact` except where stated. "Context" means a case-insensitiv
 | `ru_passport` | PASSPORT | 60 | `\b\d{2} ?\d{2} ?\d{6}\b` | context `паспорт`, `passport`, `серия` | `require_context` (true), `context` (list) |
 | `ru_snils` | SNILS | 60 | `\b\d{3}-?\d{3}-?\d{3}[ -]?\d{2}\b` | SNILS checksum; context `снилс`, `snils` | same |
 | `ru_inn` | INN | 60 | `\b(\d{10}\|\d{12})\b` | INN checksum (10 or 12); context `инн`, `inn` | same |
+| `module_host` | HOST | 65 | private host names from `hosts` (domain and subdomains, `*.tld`); only the host is replaced, the path stays; finds nothing until `hosts` is set | - | `hosts` ([]), `except` ([], hosts that stay visible) |
 | `ip` | IP | 55 | IPv4 dotted quad; IPv6 candidates `[0-9A-Fa-f:]{3,39}` with ≥2 colons | `netip.ParseAddr`; private, loopback, link-local, unspecified and documentation ranges get `pass` | `skip_private` (true), `v6` (true) |
 | exclusions | - | 50 | `uuid`, `hex_hash` (`\b[0-9a-f]{40}\b`, `\b[0-9a-f]{64}\b`), `iso_date` (`\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?`), `semver` (`\bv\d+\.\d+\.\d+\b`) | - | action `pass` |
 | `phone` | PHONE | 20 | current regex (any 6+ digit run with separators, dates included) | ≥ `min_digits` digits | `min_digits` (6), `max_digits` (0 = no limit) |
@@ -249,17 +254,20 @@ Known formats are not subject to these checks.
 - Object keys are scanned and redacted like values, but rules always match on the **original** key.
 
 ### 6.2 Rules applied to each string value, in order
-1. **Skip key**: the nearest key is in `json.skip_keys`. Default: `model`, `role`, `type`, `id`, `tool_use_id`, `tool_call_id`, `media_type`, `stop_reason`, `signature`, `thinking`. IDs must match between `tool_use` and `tool_result`. `thinking` and `signature` are **opaque**: redacting a signed thinking block makes upstream reject it, and its text was produced from already-redacted input.
-2. **Binary**: skip a string that starts with `data:<mime>;base64,` (rest of the string), or one of ≥ `skip_base64_min` bytes made only of `[A-Za-z0-9+/=\r\n]` (images, documents, `redacted_thinking.data`).
-3. **Secret key**: the key, lower-cased with `_`/`-` removed, ends with one of `password`, `passwd`, `pwd`, `secret`, `apikey`, `accesstoken`, `refreshtoken`, `privatekey`, `authorization`, `token`, `credentials`. The whole value (length ≥ `key_min_len`, not already a placeholder) becomes a `token` candidate with prio 90. The string is still scanned for other entities, but those lose the overlap.
+1. **Skip key**: the nearest key is in `json.skip_keys`. Default: `model`, `role`, `type`, `id`, `tool_use_id`, `tool_call_id`, `media_type`, `stop_reason`, `signature`, `thinking`. IDs must match between `tool_use` and `tool_result`. `thinking` and `signature` are **opaque**: redacting a signed thinking block makes upstream reject it, and its text was produced from already-redacted input. `skip_keys` name protocol fields, so they apply only at the top level structure of the request, not in JSON embedded in strings (depth > 0); opaque keys apply at any depth.
+2. **Secret key** (checked before the binary skip): the key matches by the suffix rule (lower-cased with `_`/`-` removed, ends with a secret name) or by the word-split rule (the key split at `_`, `-`, `.`, spaces and camelCase holds the secret name as whole words, followed only by qualifiers such as `key`, `value`, `data`, `access`, `pem`, `base64`; so `aws_secret_access_key` matches and `token_count` does not). Default names: `password`, `passwd`, `pwd`, `secret`, `apikey`, `accesstoken`, `refreshtoken`, `privatekey`, `accesskey`, `signingkey`, `authorization`, `token`, `credentials`. The whole value (length ≥ `key_min_len`, not already a placeholder) becomes a `token` candidate with prio 90, even when it looks like base64. The string is still scanned for other entities, but those lose the overlap.
+3. **Binary**: skip a string that starts with `data:<mime>;base64,` (rest of the string), or one of ≥ `skip_base64_min` bytes made only of `[A-Za-z0-9+/=\r\n]` (images, documents, `redacted_thinking.data`). Exception: if the first bytes of such a blob decode to a `-----BEGIN` PEM header, the whole blob is redacted (for example as `[PRIVATE_KEY_n]`).
 4. **Embedded JSON**: the trimmed value starts with `{` or `[`, is valid JSON, and depth < `json.embedded_depth` → walk it recursively and re-encode it as a string (covers OpenAI `function.arguments` and JSON tool output).
 5. Otherwise, run the scan (5.3).
+
+Numbers: plain JSON integers of 10 or more digits (no fraction, exponent or sign) are scanned too (INN, phone, card). When one is redacted it becomes a JSON string; the restored response keeps the string.
 
 ## 7. Response restore
 
 Keep the current `Restorer` (JSON, SSE, placeholders split across deltas, double escaping for `partial_json`/`arguments`). Changes:
 - Do not restore under opaque keys (`thinking`, `signature`). The thinking block must go back to upstream with the same bytes it was signed with. The user sees placeholders in the thinking display; this is accepted.
 - Restore object keys as well as values.
+- Responses API streams (events of type `response.*`, text in the string field `delta`, including `function_call_arguments` with JSON escaping) are carried across events like Anthropic and Chat deltas; the carry is flushed at the matching `*.done`, `response.completed`, `response.failed` or `response.incomplete` event.
 - Placeholders not in the mapping, or changed by the model (`[phone_1]`, `PHONE_1`), stay as they are.
 - `heldSuffix` uses the first byte of the placeholder format and the longest placeholder actually issued, instead of the hard-coded `[` and 24.
 - If a JSON body is larger than `max_body_mb`, a body has `Content-Encoding`, or the content type is unknown, pass it through unrestored and log `warn`. Never truncate.
@@ -276,7 +284,7 @@ Error body (both Anthropic and OpenAI clients read `error.message`), with header
 ```json
 {"type":"error","error":{"type":"ailter_blocked","message":"ailter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
 ```
-Status codes: 403 blocked, 413 too large, 415 encoding/binary/multipart, 503 scan timeout, 500 internal (`type` is `ailter_error`). Messages contain entity names and JSON paths, **never values**.
+Status codes: 400 the request body cannot be read (`cannot read the request body`), 403 blocked, 413 too large, 415 encoding/binary/multipart, 503 scan timeout, 500 internal (`type` is `ailter_error`). Messages contain entity names and JSON paths, **never values**.
 
 ## 9. Logging, audit, dry-run
 
@@ -302,19 +310,24 @@ Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and iden
 ## 12. CLI
 ```
 ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
-ailter scan [-config f] [-name n] [-json] [-show] < input        # redacted text to stdout, findings table to stderr
-ailter check-config [-config f] [-name n]                        # validate; print the effective config with defaults
+ailter scan [-config f] [-name n] [-json] [-show] [file]   # no file or "-": stdin; redacted text to stdout, findings table to stderr
+ailter check-config [-config f] [-name n]                  # validate; print the effective config with defaults
+ailter install [-config f] [-log f] [-now]                 # Windows: run at logon via Task Scheduler
+ailter uninstall
+ailter status [-config f]                                  # health check of every config
+ailter version                                             # also -version
+ailter help                                                # also -h, --help; exits 0
 ```
-`scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. Exit codes: 0 ok, 1 runtime error, 2 config error, 3 (`scan` only) something would be blocked.
+`scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. `install`, `uninstall` and `status` work on Windows only (exit 1 elsewhere). Exit codes: 0 ok (including `help`), 1 runtime error (for example a port in use), 2 config or flag error (including an unknown command), 3 (`scan` only) something would be blocked.
 
 Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter.json`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
 
 ## 13. Acceptance tests
 
 Config
-1. Short form `{"modules":{"token":"block"}}` loads; the other entities run with catalogue defaults.
+1. A file with named configs, `{"zai":{"modules":{"token":"block"}}}`, loads; the other entities run with catalogue defaults. The flat short form `{"modules":{...}}` is rejected (a top-level key is a config name; `_default` holds shared values). `-check` validates every config; `-explain` shows the origin of each value. Precedence: code < `_default` < config < env < flags.
 2. An unknown top-level field, unknown module, unknown param, bad regex, duplicate label, or `listen: 0.0.0.0:8787` without `allow_remote` → exit 2, and the message names the field.
-3. Precedence: a flag beats env, which beats the file (table test).
+3. Precedence: a flag beats env, which beats the config, which beats `_default`, which beats built-in defaults (table test).
 4. `check-config` prints the effective config, including defaults for unlisted modules.
 
 Detection (in `internal/modules`, table-driven, expected output strings)
@@ -360,7 +373,7 @@ Restore
 Audit
 35. An audit file is created with mode 0600. With `detail` and `fingerprint`, the same value in two requests gives the same `fp`; after a restart, `fp` differs. A grep for the original values in the file finds nothing.
 
-## 14. Implementation order
+## 14. Implementation order (historical, all steps done)
 Each step builds and passes `go test ./...` before the next one starts.
 1. `internal/config`: schema, defaults, string/object module union (`UnmarshalJSON`), strict decoding, env/flags, validation, `check-config`. `main.go` uses it.
 2. `filter` engine: `Match.Generic`, `Rule`, `pass` action, priority resolution with remainder re-scan, allow lists, exclusions, placeholder format and reservation. Port the existing tests.
@@ -371,7 +384,7 @@ Each step builds and passes `go test ./...` before the next one starts.
 7. Scan cache plus benchmarks and the agent-request fixture.
 8. `scan` subcommand; README update (config reference links to this spec).
 
-## 15. Decisions to confirm
+## 15. Decisions to confirm (historical, all resolved as listed)
 Each item is local to its section; changing one only changes that section and its tests.
 1. Unlisted modules take the catalogue default (on). This changes current behaviour (4.2).
 2. `thinking`/`signature` are opaque: not redacted, not restored (6.2, 7).

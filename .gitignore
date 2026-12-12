@@ -12,3 +12,7 @@ tmp/
 
 # Own binary
 /ailter
+
+# Local installer build
+/dist/
+ailter.exe

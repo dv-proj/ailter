@@ -6,7 +6,7 @@ on:
     branches-ignore:
       - main
       - master
-      # Ветки релиза пушит `task release` с коммита из main - префикса ветки там нет
+      # Ветки release/** создаются с коммита из main, префикса ветки там нет
       - 'release/**'
 
 jobs:

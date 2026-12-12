@@ -1,6 +1,7 @@
 package filter_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -71,7 +72,7 @@ func TestSecretKeys(t *testing.T) {
 	for in, want := range map[string]string{
 		`{"db_password":"x1"}`:               `{"db_password":"x1"}`,
 		`{"dbPassword":"hunter22"}`:          `{"dbPassword":"[TOKEN_1]"}`,
-		`{"api-key":"plain value","a":"b"}`:  `{"api-key":"plain value","a":"b"}`, // "apikey" is a secret key suffix
+		`{"api-key":"plain value","a":"b"}`:  `{"api-key":"[TOKEN_1]","a":"b"}`, // "apikey" is a secret key suffix
 		`{"password":"[TOKEN_1]"}`:           `{"password":"[TOKEN_1]"}`,
 		`{"secrets":["hunter22"]}`:           `{"secrets":["hunter22"]}`, // plural is not a secret key
 		`{"auth":{"token":"abcd"}}`:          `{"auth":{"token":"[TOKEN_1]"}}`,
@@ -80,9 +81,6 @@ func TestSecretKeys(t *testing.T) {
 		`{"model":"a@b.com","role":"user"}`:  `{"model":"a@b.com","role":"user"}`,
 	} {
 		got := string(e.NewSession().RedactJSON([]byte(in)))
-		if in == `{"api-key":"plain value","a":"b"}` {
-			want = `{"api-key":"[TOKEN_1]","a":"b"}`
-		}
 		if got != want {
 			t.Errorf("%s\n got  %s\n want %s", in, got, want)
 		}
@@ -197,4 +195,135 @@ func TestEngineConcurrentSessions(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Review 2, item 1: the digits of a fraction or an exponent are not an integer.
+func TestJSONNumberTokens(t *testing.T) {
+	e := engine(t, "")
+	for _, in := range []string{
+		`{"lat":55.75581400000000}`,
+		`{"r":0.4957052817692873}`,
+		`{"x":0.0000000001}`,
+		`{"e":1e1234567890}`,
+		`{"e":1E+1234567890,"f":2.5e-1234567890}`,
+		`[1733923200.1234567890,1.5,1234567890.5,-1234567890123,-79161234567]`,
+		`{"a":[0.4957052817692873, 55.75581400000000 ,1e1234567890]}`,
+	} {
+		if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
+			t.Errorf("%s\n got %s", in, out)
+		}
+	}
+	in := `{"a":[1.5,79161234567,2e10],"b":79161234567}`
+	want := `{"a":[1.5,"[PHONE_1]",2e10],"b":"[PHONE_1]"}`
+	if out := string(e.NewSession().RedactJSON([]byte(in))); out != want {
+		t.Errorf("got  %s\nwant %s", out, want)
+	}
+}
+
+func pemBlock(kind string) string {
+	return "-----BEGIN " + kind + "-----\n" + strings.Repeat("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7abcdefghijkl\n", 12) +
+		"-----END " + kind + "-----\n"
+}
+
+// Review 2, item 3: a base64-encoded PEM private key is not skipped as a blob.
+func TestBase64PEM(t *testing.T) {
+	e := engine(t, "")
+	enc := base64.StdEncoding.EncodeToString([]byte(pemBlock("PRIVATE KEY")))
+	var wrapped strings.Builder // as printed by base64(1): 76 characters per line
+	for i := 0; i < len(enc); i += 76 {
+		wrapped.WriteString(enc[i:min(i+76, len(enc))])
+		wrapped.WriteString("\n")
+	}
+	for _, v := range []string{enc, strings.TrimRight(enc, "="), wrapped.String()} {
+		in, _ := json.Marshal(map[string]any{"data": v, "tls.key": v, "note": "x@y.com"})
+		s := e.NewSession()
+		s.WantItems = true
+		out := string(s.RedactJSON(in))
+		if want := `{"data":"[PRIVATE_KEY_1]","note":"[EMAIL_1]","tls.key":"[PRIVATE_KEY_1]"}`; out != want {
+			t.Errorf("got  %.200s\nwant %s", out, want)
+		}
+		if len(s.Items) != 3 || s.Items[0].Entity != "private_key" || s.Items[0].Path != "data" {
+			t.Errorf("items %+v", s.Items)
+		}
+	}
+	// the restorer gives back the encoded blob
+	s := e.NewSession()
+	s.RedactJSON([]byte(`{"data":"` + enc + `"}`))
+	if got := string(s.NewRestorer().RestoreJSON([]byte(`{"text":"[PRIVATE_KEY_1]"}`))); got != `{"text":"`+enc+`"}` {
+		t.Errorf("restore: %.80s", got)
+	}
+	// under a secret key the value stays a token, as before
+	if out := string(e.NewSession().RedactJSON([]byte(`{"private_key":"` + enc + `"}`))); out != `{"private_key":"[TOKEN_1]"}` {
+		t.Errorf("secret key: %.80s", out)
+	}
+	// block action applies to the encoded key too
+	b := engine(t, `{"modules":{"private_key":"block"}}`).NewSession()
+	b.RedactJSON([]byte(`{"items":[{"data":"` + enc + `"}]}`))
+	if b.FirstBlock() != "private_key at items[0].data" {
+		t.Errorf("block: %q", b.FirstBlock())
+	}
+	// an encoded certificate and other base64 data are still skipped
+	for _, v := range []string{
+		base64.StdEncoding.EncodeToString([]byte(pemBlock("CERTIFICATE"))),
+		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("plain data, not a key; ", 20))),
+	} {
+		in := `{"data":"` + v + `"}`
+		if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
+			t.Errorf("blob changed: %.80s", out)
+		}
+	}
+}
+
+// Review 2, item 4: a secret name followed by qualifiers is a secret key.
+func TestSecretKeyWords(t *testing.T) {
+	e := engine(t, "")
+	const v = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	for _, k := range []string{
+		"aws_secret_access_key", "AWSSecretAccessKey", "secret_key", "secretKey", "client_secret_value",
+		"secret_data", "token_value", "access_token_value", "api_key_value", "private_key_pem",
+		"access_key", "signing-key", "secret.key", "x-api-key", "dbPassword", "password_plain",
+	} {
+		out := string(e.NewSession().RedactJSON([]byte(`{"` + k + `":"` + v + `"}`)))
+		if out != `{"`+k+`":"[TOKEN_1]"}` {
+			t.Errorf("%s: got %s", k, out)
+		}
+	}
+	for _, k := range []string{
+		"token_count", "max_tokens", "tokens_used", "secret_name", "token_type", "secret_id",
+		"aws_access_key_id", "secrets", "passwords", "secretary", "tokenizer", "key_value", "data",
+	} {
+		in := `{"` + k + `":"correct horse battery staple"}`
+		if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
+			t.Errorf("%s: got %s", k, out)
+		}
+	}
+	// a user-configured name gets the qualifiers too
+	u := engine(t, `{"json":{"secret_keys":["sessionid"]}}`)
+	for k, want := range map[string]string{"session_id": "[TOKEN_1]", "session_id_value": "[TOKEN_1]",
+		"token": "correct horse battery staple", "session_id_count": "correct horse battery staple"} {
+		out := string(u.NewSession().RedactJSON([]byte(`{"` + k + `":"correct horse battery staple"}`)))
+		if out != `{"`+k+`":"`+want+`"}` {
+			t.Errorf("custom %s: got %s", k, out)
+		}
+	}
+}
+
+// Review 2, item 5: skip_keys hold in the request, not in embedded JSON.
+func TestSkipKeysEmbedded(t *testing.T) {
+	e := engine(t, "")
+	in := `{"type":"tool_result","content":[{"type":"text","text":"[{\"id\": 79161234567, \"name\": \"Ivan\", \"role\": \"8 916 123-45-67\"}]"}]}`
+	want := `{"type":"tool_result","content":[{"type":"text","text":"[{\"id\": \"[PHONE_1]\", \"name\": \"Ivan\", \"role\": \"[PHONE_2]\"}]"}]}`
+	if out := string(e.NewSession().RedactJSON([]byte(in))); out != want {
+		t.Errorf("got  %s\nwant %s", out, want)
+	}
+	// top level: values under skip keys stay as they are
+	in = `{"data":[{"id":"8 916 123-45-67","role":"+7 495 123-45-67","model":"x"}]}`
+	if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
+		t.Errorf("got %s", out)
+	}
+	// opaque keys stay opaque at any depth
+	in = `{"arguments":"{\"signature\":\"call 8 916 123-45-67\"}"}`
+	if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
+		t.Errorf("got %s", out)
+	}
 }
