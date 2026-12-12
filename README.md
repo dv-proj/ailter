@@ -24,6 +24,7 @@ you read:          the answer, with ivan.petrov@example.com and +7 916 123-45-67
 - **Safe to try**: `dry_run` mode forwards the original request and only logs what would have been hidden.
 - **Streaming works**: placeholders split across SSE events are restored too (Anthropic Messages, OpenAI Chat Completions and Responses).
 - **Your own rules**: names, companies and internal hosts through `custom` literals and patterns.
+- **See it work**: an optional status page on a loopback port (health plus counters per upstream, off until you set `status_listen`) and an optional tray icon for Windows and Linux desktops that shows the same summary.
 
 It finds API keys and tokens, private keys, `user:pass` in URLs, emails, phones, bank cards (Luhn), IBAN, IP addresses, Russian passport, SNILS and INN numbers, and the secrets in JSON fields such as `password` or `apiKey`. The full list is in the [manual](docs/MANUAL.md#entities).
 
@@ -43,7 +44,7 @@ irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.sh | sh
 ```
 
-Set `AILTER_AUTOSTART=1` to say yes in advance, or `AILTER_AUTOSTART=0` to never be asked.
+Set `AILTER_AUTOSTART=1` to say yes in advance, or `AILTER_AUTOSTART=0` to never be asked. The scripts also offer the tray icon (`AILTER_TRAY=1` or `0`).
 
 Other ways, each described in the manual:
 
@@ -77,6 +78,14 @@ ailter scan -show notes.md
 
 Or watch real traffic without changing it: `AILTER_MODE=dry_run ailter -upstream ...`, then read the log.
 
+After you enable `status_listen` (for example `"status_listen": "127.0.0.1:8786"`), check that it runs and what it did so far:
+
+```bash
+curl http://127.0.0.1:8786/_ailter/status
+```
+
+The installers also offer a tray icon (`ailter-tray`) with the same summary: green when running, grey when stopped, amber in `dry_run`. See [Status port and tray icon](docs/MANUAL.md#status-port-and-tray-icon).
+
 ## Configuration
 
 No config is needed to start. A config file is a JSON object of named configs, and one process serves all of them (one port each):
@@ -85,7 +94,7 @@ No config is needed to start. A config file is a JSON object of named configs, a
 {"default": {"upstream": "https://api.z.ai", "modules": {"token": "block"}}}
 ```
 
-Settings come from, in order of priority: flags, environment, the config file, built-in defaults.
+Settings come from, in order of priority: flags, environment, the config file, built-in defaults. The file is `-config`, then `AILTER_CONFIG`, then the per-user file (`%APPDATA%\ailter\config.json` on Windows, `~/.config/ailter/config.json` elsewhere). Run ailter from a config file to get the status port and the tray icon; one ailter per user is enough, put several upstreams in the same file.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -94,6 +103,7 @@ Settings come from, in order of priority: flags, environment, the config file, b
 | `-upstream` | `AILTER_UPSTREAM` | `upstream` |
 | `-mode` | `AILTER_MODE` | `mode` (`enforce` or `dry_run`) |
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
+| `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (the status port, off by default) |
 
 Each detector can be set to `redact`, `block` (reject the request with 403) or `off`. Validate a file with `ailter serve -check -config file.json`, and see where every value comes from with `-explain`.
 

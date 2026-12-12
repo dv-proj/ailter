@@ -99,11 +99,21 @@ jobs:
           mkdir -p dist
           EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
           go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "ailter${EXT}" ./cmd/ailter
+          FILES="ailter${EXT}"
+          # ailter-tray (tray icon) is built without cgo on Windows and Linux only; macOS would need cgo
+          # (a native toolchain), so the darwin archives have no tray.
+          if [ "$GOOS" = windows ]; then
+            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o "ailter-tray${EXT}" ./cmd/ailter-tray
+            FILES="$FILES ailter-tray${EXT}"
+          elif [ "$GOOS" = linux ]; then
+            go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter-tray ./cmd/ailter-tray
+            FILES="$FILES ailter-tray"
+          fi
           NAME="ailter_${VERSION}_${GOOS}_${GOARCH}"
           if [ "$GOOS" = windows ]; then
-            zip "dist/${NAME}.zip" "ailter${EXT}"
+            zip "dist/${NAME}.zip" $FILES
           else
-            tar -czf "dist/${NAME}.tar.gz" ailter
+            tar -czf "dist/${NAME}.tar.gz" $FILES
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -131,7 +141,9 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter.exe ./cmd/ailter
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter.exe ./cmd/ailter
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o ailter-tray.exe ./cmd/ailter-tray
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -143,7 +155,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\ailter.exe /DOutDir=..\dist installer\ailter.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\ailter.exe /DSourceTrayExe=..\ailter-tray.exe /DOutDir=..\dist installer\ailter.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:

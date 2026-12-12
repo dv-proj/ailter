@@ -42,6 +42,9 @@ internal/audit       JSONL audit writer, value fingerprints                   (n
 internal/proxy       HTTP handling, fail-closed wrapper, error responses, health
 internal/logfile     append-only log file writer (mode 0600) with size-based rotation
 internal/netx        outbound HTTP transport: proxy, interface/IP bind, extra CA file
+internal/status      status port handler: /_ailter/health and /_ailter/status (JSON)
+internal/tray        tray logic: status polling, menu/tooltip text, icons, headless check, single instance
+cmd/ailter-tray      separate tray program (fyne.io/systray; Windows and Linux builds only; windowsgui on Windows)
 ```
 
 Contracts (`internal/filter`):
@@ -70,7 +73,7 @@ type Rule struct {
 ## 4. Configuration
 
 ### 4.1 Sources and precedence
-Flag > environment > config file > built-in defaults. The config file comes from `-config` or `AILTER_CONFIG`; without one, the built-in defaults are used. JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config.
+Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.json` on Windows, `$XDG_CONFIG_HOME/ailter/config.json` or `~/.config/ailter/config.json` elsewhere); without any file, the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -90,6 +93,7 @@ Named configs. The file is an object of named configs (top-level key = name, val
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `listen` | string | `127.0.0.1:8787` | host must be loopback (`127.0.0.0/8`, `::1`, `localhost`) unless `allow_remote` |
+| `status_listen` | string | `off` | process-wide status port (section 12.1); off unless set (installers suggest `127.0.0.1:8786`); `off` is also accepted; loopback `host:port` only, different from every `listen`; all configs that set it must agree. When another ailter already answers on the address, `serve` exits with code 1; any other bind failure is a warning and the proxy still starts |
 | `allow_remote` | bool | `false` | an open proxy on a LAN would let others use the client's API key |
 | `upstream` | string (URL) | `https://api.z.ai` | needs a scheme and a host; plain `http` to a non-loopback host logs a warning |
 | `mode` | `enforce`\|`dry_run` | `enforce` | section 9 |
@@ -309,16 +313,27 @@ Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and iden
 
 ## 12. CLI
 ```
-ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
 ailter scan [-config f] [-name n] [-json] [-show] [file]   # no file or "-": stdin; redacted text to stdout, findings table to stderr
 ailter check-config [-config f] [-name n]                  # validate; print the effective config with defaults
-ailter install [-config f] [-log f] [-now]                 # Windows: run at logon via Task Scheduler
+ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]    # Windows: run at logon via Task Scheduler (tasks ailter and ailter-tray)
 ailter uninstall
 ailter status [-config f]                                  # health check of every config
 ailter version                                             # also -version
 ailter help                                                # also -h, --help; exits 0
 ```
 `scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. `install`, `uninstall` and `status` work on Windows only (exit 1 elsewhere). Exit codes: 0 ok (including `help`), 1 runtime error (for example a port in use), 2 config or flag error (including an unknown command), 3 (`scan` only) something would be blocked.
+
+`-status-listen` also reads `AILTER_STATUS_LISTEN`. On Windows, `install` creates a second Task Scheduler task `ailter-tray` that starts `ailter-tray`; `install -tray-only` creates or refreshes only that task. `install -status-port N` creates a missing config with `"status_listen":"127.0.0.1:N"` (also with `-tray-only`); an existing config is never edited and the line to add is printed. The `ailter` task runs `serve -hide-console` (hidden switch) so no console window stays open; `uninstall` removes both tasks.
+
+### 12.1 Status port and tray
+
+One status listener per `serve` process (all configs share it), present only when `status_listen` is set. `GET /_ailter/health` returns `{"status":"ok"}`. `GET /_ailter/status` returns JSON:
+`{"version","pid","started","uptime_s","configs":[{"name","listen","upstream","mode","requests","redacted","blocked","errors","last_request"}]}`. The `upstream` userinfo is masked. Unknown path: 404; other method: 405 with `Allow: GET`. The per-proxy `/_ailter/health` stays.
+
+Counters are per config, atomic, kept in memory and reset on restart; they never hold request content. `requests`: requests with a body that went through scanning (including rejected ones); `redacted`: values replaced in forwarded requests (not counted in `dry_run`); `blocked`: requests rejected with 403 by a `block` action; `errors`: requests rejected by scanning (415, 413, 500, 503) or failed towards the upstream (502; a client that went away is not counted); `last_request`: time of the last scanned request, empty when none.
+
+`ailter-tray` is a separate program. It takes the address from `-status`, `AILTER_STATUS_ADDR`, the config's `status_listen`, and `http://127.0.0.1:8786` only when no config is known. When the config exists and `status_listen` is off it does not poll: header "ailter: status port is off (set status_listen in the config)", grey icon, "Open config" works. Otherwise it polls the status port, shows a menu and tooltip with the counters, and switches the icon: green (running), grey (stopped, no answer), amber (running with at least one config in `dry_run`). Without a desktop session (headless) it exits 0. Options: `-status`, `-interval`, `-config`, `-log`, `-ailter`, `-start` (start the proxy at startup if it does not answer), `-version`, `-debug-log`.
 
 Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter.json`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
 
@@ -365,6 +380,11 @@ Proxy
 30. gzip request → 415; 65 MiB → 413; invalid UTF-8 → 415; multipart → 415.
 31. `dry_run`: upstream receives the original body; the log has `outcome=dry_run` and `would_block`.
 32. `/_ailter/health` → 200 and is not forwarded.
+32a. `GET /_ailter/status` on the status port → 200 JSON with `version`, `pid`, `started`, `uptime_s` and one entry per config with the fields of 12.1; upstream userinfo is masked; unknown path → 404; `POST` → 405 with `Allow: GET`.
+32b. `status_listen` validation: a non-loopback host, a missing port, or a value equal to some `listen` → exit 2 naming the field; `off` disables the listener; two configs with different `status_listen` → exit 2.
+32c. A status port held by another program logs a warning and the proxy still starts and serves requests.
+32d. Counters: a redacted request raises `requests` and `redacted`; a blocked one raises `blocked`; a 415 or an upstream failure raises `errors`; `dry_run` does not raise `redacted`; counters start at 0 after a restart.
+32e. No `status_listen`: no status port (`-explain` shows `status_listen = off`). A second `serve` whose status address already answers `/_ailter/health` → exit 1, message "another ailter is already running".
 
 Restore
 33. Existing restore tests pass. A placeholder split over 3 SSE deltas is restored. A `thinking_delta` placeholder is **not** restored.

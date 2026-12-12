@@ -12,7 +12,7 @@ import (
 )
 
 func TestTaskArguments(t *testing.T) {
-	if got := taskArguments(`C:\Users\A B\config.json`); got != `serve -config "C:\Users\A B\config.json"` {
+	if got := taskArguments(`C:\Users\A B\config.json`); got != `serve -config "C:\Users\A B\config.json" -hide-console` {
 		t.Errorf("got %s", got)
 	}
 }
@@ -27,7 +27,7 @@ func TestBuildTaskXML(t *testing.T) {
 		"<Hidden>true</Hidden>", "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
 		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", "<StartWhenAvailable>true</StartWhenAvailable>",
 		"<Interval>PT1M</Interval>", "<Count>999</Count>", `<Command>C:\x y\ailter.exe</Command>`,
-		`<Arguments>serve -config &quot;C:\c.json&quot;</Arguments>`,
+		`<Arguments>serve -config &quot;C:\c.json&quot; -hide-console</Arguments>`,
 	} {
 		if !strings.Contains(x, w) {
 			t.Errorf("missing %q", w)
@@ -55,7 +55,7 @@ func TestCheckPathAndDefaults(t *testing.T) {
 	}
 	env := map[string]string{"APPDATA": `/r`, "LOCALAPPDATA": `/l`}
 	c, l, err := defaultPaths(func(k string) string { return env[k] })
-	if err != nil || c != filepath.Join("/r", "ailter", "config.json") || l != filepath.Join("/l", "ailter", "ailter.log") {
+	if err != nil || c != `/r\ailter\config.json` || l != filepath.Join("/l", "ailter", "ailter.log") {
 		t.Errorf("%q %q %v", c, l, err)
 	}
 	if _, _, err := defaultPaths(func(string) string { return "" }); err == nil {

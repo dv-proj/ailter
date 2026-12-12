@@ -48,6 +48,17 @@ func TestInvalid(t *testing.T) {
 		{`{"exclude":["nothing"]}`, "exclude[0]"},
 		{`{"listen":"0.0.0.0:8787"}`, "listen"},
 		{`{"listen":":8787"}`, "listen"},
+		{`{"status_listen":"0.0.0.0:8786"}`, "status_listen"},
+		{`{"status_listen":"192.168.1.5:8786"}`, "loopback"},
+		{`{"status_listen":"example.com:8786"}`, "loopback"},
+		{`{"status_listen":":8786"}`, "status_listen"},
+		{`{"status_listen":"127.0.0.1"}`, "status_listen"},
+		{`{"status_listen":"127.0.0.1:0"}`, "port"},
+		{`{"status_listen":"127.0.0.1:70000"}`, "port"},
+		{`{"status_listen":"127.0.0.1:http"}`, "port"},
+		{`{"status_listen":""}`, "status_listen"},
+		{`{"status_listen":"127.0.0.1:8787"}`, "same address as listen"},
+		{`{"listen":"localhost:9000","status_listen":"127.0.0.1:9000"}`, "same address as listen"},
 		{`{"upstream":"api.z.ai"}`, "upstream"},
 		{`{"mode":"loose"}`, "mode"},
 		{`{"placeholder":"x{LABEL}{N}"}`, "placeholder"},
@@ -202,5 +213,132 @@ func TestNetwork(t *testing.T) {
 	// http with credentials to loopback: no warning.
 	if c, err := config.Parse([]byte(`{"network":{"proxy":"http://bob:pw@localhost:3128"}}`)); err != nil || len(c.Warnings()) != 0 {
 		t.Errorf("loopback: %v %v", err, c.Warnings())
+	}
+}
+
+func TestStatusListen(t *testing.T) {
+	c, err := config.Parse([]byte(`{}`))
+	if err != nil || c.StatusListen != "off" {
+		t.Fatalf("default must be off: %v %q", err, c.StatusListen)
+	}
+	for _, v := range []string{"off", "127.0.0.1:9", "[::1]:8786", "localhost:65535", "127.0.0.2:8786"} {
+		if _, err := config.Parse([]byte(`{"status_listen":"` + v + `"}`)); err != nil {
+			t.Errorf("%s rejected: %v", v, err)
+		}
+	}
+	c, err = config.Parse([]byte(`{"status_listen":"127.0.0.1:8786"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := c.Effective()
+	if !strings.Contains(string(b), `"status_listen": "127.0.0.1:8786"`) {
+		t.Errorf("effective:\n%s", b)
+	}
+}
+
+func writeCfg(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestStatusListenSources(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	src := func(c *config.Config) string {
+		vals, err := c.Explain()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range vals {
+			if v.Path == "status_listen" {
+				return v.Value + " " + v.Source
+			}
+		}
+		t.Fatal("status_listen not in explain")
+		return ""
+	}
+	f := writeCfg(t, `{"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:2"}}`)
+	all, err := config.LoadAll(config.Overrides{Config: f}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := src(all[0]); got != `"off" source code` {
+		t.Errorf("default: %s", got)
+	}
+	all, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "off"}, noEnv)
+	if err != nil || all[0].StatusListen != "off" || all[1].StatusListen != "off" || src(all[1]) != `"off" flag -status-listen` {
+		t.Errorf("flag: %v %v", err, all)
+	}
+	env := func(k string) string {
+		if k == "AILTER_STATUS_LISTEN" {
+			return "127.0.0.1:9100"
+		}
+		return ""
+	}
+	all, err = config.LoadAll(config.Overrides{Config: f}, env)
+	if err != nil || all[0].StatusListen != "127.0.0.1:9100" || src(all[0]) != `"127.0.0.1:9100" env AILTER_STATUS_LISTEN` {
+		t.Errorf("env: %v", err)
+	}
+	all, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "127.0.0.1:9200"}, env)
+	if err != nil || all[1].StatusListen != "127.0.0.1:9200" {
+		t.Errorf("flag over env: %v", err)
+	}
+	if _, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "0.0.0.0:9200"}, noEnv); err == nil || !strings.Contains(err.Error(), "status_listen") {
+		t.Errorf("bad flag: %v", err)
+	}
+}
+
+func TestStatusListenShared(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	load := func(body string) ([]*config.Config, error) {
+		return config.LoadAll(config.Overrides{Config: writeCfg(t, body)}, noEnv)
+	}
+	// from _default
+	all, err := load(`{"_default":{"status_listen":"127.0.0.1:9300"},"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:2"}}`)
+	if err != nil || all[0].StatusListen != "127.0.0.1:9300" || all[1].StatusListen != "127.0.0.1:9300" {
+		t.Fatalf("_default: %v", err)
+	}
+	// set by one config only: shared by all
+	all, err = load(`{"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9303"}}`)
+	if err != nil || all[0].StatusListen != "127.0.0.1:9303" || all[1].StatusListen != "127.0.0.1:9303" {
+		t.Fatalf("one config: %v", err)
+	}
+	vals, _ := all[0].Explain()
+	for _, v := range vals {
+		if v.Path == "status_listen" && v.Source != "b" {
+			t.Errorf("source of the shared value: %q", v.Source)
+		}
+	}
+	// the same value in both
+	if _, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"off"},"b":{"listen":"127.0.0.1:2","status_listen":"off"}}`); err != nil {
+		t.Errorf("same value: %v", err)
+	}
+	// conflict names both configs
+	_, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"127.0.0.1:9301"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`)
+	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), `"b"`) || !strings.Contains(err.Error(), "status_listen") {
+		t.Errorf("conflict: %v", err)
+	}
+	if _, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"off"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`); err == nil {
+		t.Error("off vs address accepted")
+	}
+	// equal to the listen of another config
+	_, err = load(`{"a":{"listen":"127.0.0.1:9400","status_listen":"127.0.0.1:9401"},"b":{"listen":"127.0.0.1:9401"}}`)
+	if err == nil || !strings.Contains(err.Error(), "same address as listen") || !strings.Contains(err.Error(), `"b"`) {
+		t.Errorf("equal to another listen: %v", err)
+	}
+	// off never collides
+	if _, err = load(`{"a":{"listen":"127.0.0.1:8786","status_listen":"off"}}`); err != nil {
+		t.Errorf("off: %v", err)
+	}
+	// off by default: nothing to collide with
+	if _, err = load(`{"a":{"listen":"127.0.0.1:8786"}}`); err != nil {
+		t.Errorf("listen on the suggested status port while the status port is off: %v", err)
+	}
+	// switched on: it collides with a listen
+	if _, err = load(`{"_default":{"status_listen":"127.0.0.1:8786"},"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:8786"}}`); err == nil {
+		t.Error("another config listening on the status port accepted")
 	}
 }

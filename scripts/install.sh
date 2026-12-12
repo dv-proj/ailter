@@ -8,12 +8,33 @@
 #   AILTER_AUTOSTART    1 = also set up a per-user background service (systemd user unit on Linux,
 #                       launchd agent on macOS); 0 = do not ask and do not set it up;
 #                       unset = ask (answer read from the terminal, default No)
+#   AILTER_TRAY         Linux only, when the release contains ailter-tray: 1 = also show the ailter icon in the
+#                       system tray (an autostart entry in ~/.config/autostart, started now when a graphical session
+#                       is present); 0 = do not ask and do not set it up; unset = ask in a graphical session
+#                       (not on a headless host or WSL), answer read from the terminal, default No
+#   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon, written to the new config as
+#                       "status_listen": "127.0.0.1:PORT"; answers the question in advance. Unset: the question is
+#                       asked when the tray icon is chosen and a terminal is present (default 8786)
 set -eu
 
 REPO_URL=${AILTER_BASE_URL:-https://github.com/dv-proj/ailter/releases}
 DIR=${AILTER_INSTALL_DIR:-$HOME/.local/bin}
 
 die() { echo "install: $*" >&2; exit 1; }
+
+DEFAULT_STATUS_PORT=8786
+STATUS_PORT=
+
+# valid_port VALUE: an integer 1..65535; sets PORT_NORM to the value without leading zeros
+valid_port() {
+  case $1 in '' | *[!0-9]*) return 1 ;; esac
+  PORT_NORM=$(printf '%s' "$1" | sed 's/^0*//')
+  [ -n "$PORT_NORM" ] && [ ${#PORT_NORM} -le 5 ] && [ "$PORT_NORM" -le 65535 ]
+}
+
+if [ -n "${AILTER_STATUS_PORT:-}" ]; then
+  valid_port "$AILTER_STATUS_PORT" || die "AILTER_STATUS_PORT must be an integer from 1 to 65535, got: $AILTER_STATUS_PORT"
+fi
 
 fetch() { # fetch URL DEST
   if command -v curl >/dev/null 2>&1; then
@@ -66,10 +87,20 @@ fi
 [ "$want" = "$got" ] || die "checksum mismatch for $name"
 
 tar -xzf "$tmp/$name" -C "$tmp" ailter
+# The tray icon program ships in the Linux archives only (macOS has none)
+have_tray=
+if [ "$os" = linux ] && tar -tzf "$tmp/$name" | grep -qx -e ailter-tray -e ./ailter-tray; then
+  tar -xzf "$tmp/$name" -C "$tmp" ailter-tray
+  have_tray=1
+fi
 mkdir -p "$DIR"
 DIR=$(cd "$DIR" && pwd)
 install -m 755 "$tmp/ailter" "$DIR/ailter"
 echo "Installed $DIR/ailter ($tag)"
+if [ -n "$have_tray" ]; then
+  install -m 755 "$tmp/ailter-tray" "$DIR/ailter-tray"
+  echo "Installed $DIR/ailter-tray ($tag)"
+fi
 
 case ":$PATH:" in
   *":$DIR:"*) ;;
@@ -81,6 +112,7 @@ CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}
 CONFIG=$CFG_DIR/ailter/config.json
 UNIT=$CFG_DIR/systemd/user/ailter.service
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
+DESKTOP=$CFG_DIR/autostart/ailter-tray.desktop
 if [ "$os" = darwin ]; then
   LOGFILE=$HOME/Library/Logs/ailter.log
 else
@@ -102,8 +134,12 @@ xml_escape() {
 ensure_config() {
   [ -e "$CONFIG" ] && return 0
   mkdir -p "$(dirname "$CONFIG")" "$(dirname "$LOGFILE")" || return 1
+  extra=
+  if [ -n "$STATUS_PORT" ]; then
+    extra=",\"status_listen\":\"127.0.0.1:$STATUS_PORT\""
+  fi
   ( umask 077
-    printf '{"default":{"log":{"path":"%s"}}}\n' "$LOGFILE" >"$CONFIG" ) || return 1
+    printf '{"default":{"log":{"path":"%s"}%s}}\n' "$LOGFILE" "$extra" >"$CONFIG" ) || return 1
   chmod 600 "$CONFIG" 2>/dev/null || :
   echo "Created $CONFIG"
 }
@@ -201,12 +237,155 @@ want_autostart() {
   return 1
 }
 
+# A graphical session where a tray icon can show up: not on a headless host and not on WSL
+# (WSLg sets DISPLAY, but the icon would not reach the Windows notification area).
+tray_session() {
+  [ "$os" = linux ] || return 1
+  [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+  case $(cat /proc/version 2>/dev/null) in *[Mm]icrosoft*) return 1 ;; esac
+  return 0
+}
+
+# Quotes one argument for the Exec key of a desktop entry: always double-quoted; inside the quotes
+# " ` $ \ get a backslash, then every backslash is doubled (string value rules); % is doubled.
+desktop_arg() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\\\\\/g' -e 's/"/\\\\"/g' -e 's/`/\\\\`/g' -e 's/\$/\\\\$/g' -e 's/%/%%/g')"
+}
+
+# Writes the autostart entry and (in a graphical session) starts the tray now, detached.
+setup_tray() {
+  exec_line=$(desktop_arg "$DIR/ailter-tray")
+  [ -e "$CONFIG" ] && exec_line="$exec_line -config $(desktop_arg "$CONFIG")"
+  mkdir -p "$(dirname "$DESKTOP")" || return 1
+  {
+    echo "[Desktop Entry]"
+    echo "Type=Application"
+    echo "Name=ailter tray"
+    echo "Comment=Status of the ailter filtering proxy"
+    printf '%s\n' "Exec=$exec_line" # not echo: dash would interpret the backslashes
+    echo "Terminal=false"
+    echo "X-GNOME-Autostart-enabled=true"
+  } >"$DESKTOP" || return 1
+  echo "Tray icon enabled at login: $DESKTOP"
+  tray_session || return 0
+  # an upgrade: the old tray goes first, or the new one would find the single-instance lock taken
+  if command -v pkill >/dev/null 2>&1 && pkill -u "$(id -u)" -x ailter-tray >/dev/null 2>&1; then
+    sleep 1
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    if [ -e "$CONFIG" ]; then
+      setsid "$DIR/ailter-tray" -config "$CONFIG" >/dev/null 2>&1 </dev/null &
+    else
+      setsid "$DIR/ailter-tray" >/dev/null 2>&1 </dev/null &
+    fi
+  elif [ -e "$CONFIG" ]; then
+    nohup "$DIR/ailter-tray" -config "$CONFIG" >/dev/null 2>&1 </dev/null &
+  else
+    nohup "$DIR/ailter-tray" >/dev/null 2>&1 </dev/null &
+  fi
+  echo "Started the tray icon"
+}
+
+port_in_use() { # port_in_use PORT: true when something listens on it (best effort; false when unknown)
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk -v p=":$1" 'NR > 1 { n = length($4); if (substr($4, n - length(p) + 1) == p) f = 1 } END { exit !f }'
+  elif command -v nc >/dev/null 2>&1; then
+    nc -z 127.0.0.1 "$1" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
+
+# Sets STATUS_PORT: the env value, else the answer (3 tries) from the terminal, else the default.
+choose_status_port() {
+  if [ -n "${AILTER_STATUS_PORT:-}" ]; then
+    valid_port "$AILTER_STATUS_PORT"
+    STATUS_PORT=$PORT_NORM
+  elif ( : </dev/tty ) 2>/dev/null; then
+    STATUS_PORT=
+    tries=0
+    while [ "$tries" -lt 3 ]; do
+      printf 'Status port for the tray icon [%s]: ' "$DEFAULT_STATUS_PORT" >/dev/tty
+      ans=
+      read -r ans </dev/tty || ans=
+      if [ -z "$ans" ]; then
+        STATUS_PORT=$DEFAULT_STATUS_PORT
+        break
+      fi
+      if valid_port "$ans"; then
+        STATUS_PORT=$PORT_NORM
+        break
+      fi
+      echo "Not a port number (1..65535): $ans" >/dev/tty
+      tries=$((tries + 1))
+    done
+    if [ -z "$STATUS_PORT" ]; then
+      warn "no valid port entered, using $DEFAULT_STATUS_PORT"
+      STATUS_PORT=$DEFAULT_STATUS_PORT
+    fi
+  else
+    STATUS_PORT=$DEFAULT_STATUS_PORT
+  fi
+  if port_in_use "$STATUS_PORT"; then
+    warn "port $STATUS_PORT on 127.0.0.1 is already in use; pick another one in the config (status_listen)"
+  fi
+}
+
+# The tray reads the status port from the config: create it when missing, hint when it has no status_listen.
+tray_config() {
+  if [ -e "$CONFIG" ]; then
+    if ! grep -q '"status_listen"[[:space:]]*:[[:space:]]*"' "$CONFIG" 2>/dev/null; then
+      echo "Add \"status_listen\": \"127.0.0.1:${STATUS_PORT:-$DEFAULT_STATUS_PORT}\" to $CONFIG (inside \"_default\" or a config) to enable the tray status."
+    fi
+  else
+    ensure_config || warn "cannot create $CONFIG; the tray status stays off"
+  fi
+}
+
+want_tray() {
+  case ${AILTER_TRAY:-} in
+    1) return 0 ;;
+    0) return 1 ;;
+  esac
+  tray_session || return 1 # headless or WSL: no question, no hint
+  if ( : </dev/tty ) 2>/dev/null; then
+    printf 'Show the ailter icon in the system tray (starts at login)? [y/N] ' >/dev/tty
+    ans=
+    read -r ans </dev/tty || ans=
+    case $ans in y | Y | yes | YES | Yes) return 0 ;; esac
+    return 1
+  fi
+  echo "Note: to show the ailter icon in the system tray, rerun with AILTER_TRAY=1"
+  return 1
+}
+
+do_service=
 if restart_service; then
   :
 elif want_autostart; then
+  do_service=1
+fi
+
+# Upgrade: an existing tray entry is refreshed and the tray restarted without asking.
+tray_mode=
+if [ -n "$have_tray" ]; then
+  if [ -e "$DESKTOP" ]; then
+    tray_mode=upgrade
+  elif want_tray; then
+    tray_mode=new
+    choose_status_port
+  fi
+fi
+
+if [ -n "$do_service" ]; then
   if [ "$os" = darwin ]; then
     setup_launchd || warn "background service setup failed (the binary is installed); see docs/MANUAL.md, Run in the background"
   else
     setup_systemd || warn "background service setup failed (the binary is installed); see docs/MANUAL.md, Run in the background"
   fi
+fi
+
+if [ -n "$tray_mode" ]; then
+  [ "$tray_mode" = new ] && tray_config
+  setup_tray || warn "tray setup failed (the binary is installed)"
 fi

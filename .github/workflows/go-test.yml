@@ -27,3 +27,12 @@ jobs:
 
       - name: Tests
         run: go test -race ./...
+
+      # The tray is a separate program with a GUI-subsystem Windows build; make sure it still cross-builds without cgo
+      - name: Build ailter-tray (windows/amd64)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: go build -ldflags "-H windowsgui" -o /dev/null ./cmd/ailter-tray

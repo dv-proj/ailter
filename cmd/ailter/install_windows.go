@@ -10,9 +10,10 @@ import (
 	"strings"
 )
 
-type schtasks struct{}
+// schtasks drives one named Task Scheduler task.
+type schtasks struct{ name string }
 
-func newScheduler() scheduler { return schtasks{} }
+func newScheduler(name string) scheduler { return schtasks{name: name} }
 
 func runSchtasks(args ...string) (string, error) {
 	var buf bytes.Buffer
@@ -26,7 +27,7 @@ func runSchtasks(args ...string) (string, error) {
 	return out, nil
 }
 
-func (schtasks) Create(xml []byte) error {
+func (t schtasks) Create(xml []byte) error {
 	f, err := os.CreateTemp("", "ailter-task-*.xml")
 	if err != nil {
 		return err
@@ -39,25 +40,25 @@ func (schtasks) Create(xml []byte) error {
 	if werr != nil {
 		return werr
 	}
-	_, err = runSchtasks("/Create", "/TN", taskName, "/XML", f.Name(), "/F")
+	_, err = runSchtasks("/Create", "/TN", t.name, "/XML", f.Name(), "/F")
 	return err
 }
 
-func (schtasks) Run() error {
-	_, err := runSchtasks("/Run", "/TN", taskName)
+func (t schtasks) Run() error {
+	_, err := runSchtasks("/Run", "/TN", t.name)
 	return err
 }
 
-func (schtasks) End() error {
-	_, err := runSchtasks("/End", "/TN", taskName)
+func (t schtasks) End() error {
+	_, err := runSchtasks("/End", "/TN", t.name)
 	return err
 }
 
-func (schtasks) Delete() error {
-	_, err := runSchtasks("/Delete", "/TN", taskName, "/F")
+func (t schtasks) Delete() error {
+	_, err := runSchtasks("/Delete", "/TN", t.name, "/F")
 	return err
 }
 
-func (schtasks) Query() (string, error) {
-	return runSchtasks("/Query", "/TN", taskName, "/FO", "CSV", "/NH")
+func (t schtasks) Query() (string, error) {
+	return runSchtasks("/Query", "/TN", t.name, "/FO", "CSV", "/NH")
 }

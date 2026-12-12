@@ -91,10 +91,7 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	path := o.Config
-	if path == "" {
-		path = getenv("AILTER_CONFIG")
-	}
+	path := ResolvePath(o.Config, getenv)
 	type item struct {
 		name     string
 		key, def map[string]any
@@ -195,6 +192,7 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 			}
 		}
 		set(&c.Listen, "AILTER_LISTEN", o.Listen, "listen", "listen")
+		set(&c.StatusListen, "AILTER_STATUS_LISTEN", o.StatusListen, "status_listen", "status-listen")
 		set(&c.Upstream, "AILTER_UPSTREAM", o.Upstream, "upstream", "upstream")
 		set(&c.Mode, "AILTER_MODE", o.Mode, "mode", "mode")
 		set(&c.Log.Level, "AILTER_LOG_LEVEL", o.LogLevel, "log.level", "log-level")
@@ -210,7 +208,47 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 			}
 		}
 	}
+	if err := shareStatusListen(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// shareStatusListen makes status_listen process-wide: every config that sets
+// it must set the same value, and all configs end up with that value. The
+// shared value must not collide with the listen address of any config.
+func shareStatusListen(cfgs []*Config) error {
+	var first *Config
+	for _, c := range cfgs {
+		if c.source([]string{"status_listen"}) == "source code" {
+			continue
+		}
+		if first == nil {
+			first = c
+			continue
+		}
+		if c.StatusListen != first.StatusListen {
+			return fmt.Errorf("config: status_listen is process-wide: %q sets %q, %q sets %q", first.name, first.StatusListen, c.name, c.StatusListen)
+		}
+	}
+	if first == nil {
+		first = cfgs[0] // nobody set it: the default is shared as is
+	}
+	for _, c := range cfgs {
+		if c.StatusListen != first.StatusListen {
+			c.StatusListen = first.StatusListen
+			c.over["status_listen"] = first.name // shown as the source in -explain
+		}
+	}
+	if first.StatusListen == StatusOff {
+		return nil
+	}
+	for _, c := range cfgs {
+		if listenOverlap(first.StatusListen, c.Listen) {
+			return fmt.Errorf("config: status_listen %s is the same address as listen of %q", first.StatusListen, c.name)
+		}
+	}
+	return nil
 }
 
 // Load returns the single selected config. Several configs need Overrides.Name.

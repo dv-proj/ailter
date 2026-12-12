@@ -1,4 +1,4 @@
-# Removes ailter installed by install.ps1 (or the zip archive): the logon task, the files and the PATH entry.
+# Removes ailter installed by install.ps1 (or the zip archive): the logon tasks (proxy and tray icon), the files and the PATH entry.
 #   irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.ps1 | iex
 # Env:
 #   AILTER_INSTALL_DIR  directory to clean (default: %LOCALAPPDATA%\ailter)
@@ -10,18 +10,24 @@ $ErrorActionPreference = 'Stop'
 
 $dir = if ($env:AILTER_INSTALL_DIR) { $env:AILTER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ailter' }
 $exe = Join-Path $dir 'ailter.exe'
+$trayExe = Join-Path $dir 'ailter-tray.exe'
 
 # throw, not exit: with "irm | iex" an exit would close the user's PowerShell window
 if (-not (Test-Path $dir)) { throw "uninstall: $dir not found" }
 
-if (Test-Path $exe) { & $exe uninstall 2>&1 | Out-Null }   # stop and remove the Task Scheduler task
+if (Test-Path $exe) { & $exe uninstall 2>&1 | Out-Null }   # stop and remove the Task Scheduler tasks (proxy and tray)
+# a tray started by hand is not a task and would lock its exe: stop ours only
+try {
+  Get-Process -Name 'ailter-tray' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $trayExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+} catch {}
 # Only the default folder belongs to ailter alone. A custom AILTER_INSTALL_DIR may be a shared bin folder:
 # remove just our files there and the folder itself only when it is empty.
 $default = Join-Path $env:LOCALAPPDATA 'ailter'
 if ($dir -eq $default) {
   Remove-Item -Recurse -Force $dir
 } else {
-  Remove-Item -Force $exe -ErrorAction SilentlyContinue
+  Remove-Item -Force $exe, $trayExe -ErrorAction SilentlyContinue
   Get-ChildItem -Path $dir -Filter 'ailter.log*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
   if (-not (Get-ChildItem -Path $dir -Force)) { Remove-Item -Force $dir }
 }
