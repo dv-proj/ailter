@@ -2,7 +2,7 @@ package config
 
 import (
 	"os"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 )
@@ -23,13 +23,15 @@ func DefaultPathFor(goos string, getenv func(string) string, home string) string
 		}
 		return ""
 	}
-	if x := getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
-		return filepath.Join(x, "ailter", "config.json")
+	// slash-separated on purpose: this branch is for Unix-like systems, and path
+	// (unlike filepath) gives the same answer when the code is built for Windows
+	if x := getenv("XDG_CONFIG_HOME"); strings.HasPrefix(x, "/") {
+		return path.Join(x, "ailter", "config.json")
 	}
 	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".config", "ailter", "config.json")
+	return path.Join(home, ".config", "ailter", "config.json")
 }
 
 // ResolvePath picks the config file: the explicit path (flag), then
@@ -44,9 +46,9 @@ func ResolvePath(explicit string, getenv func(string) string) string {
 	if p := getenv("AILTER_CONFIG"); p != "" {
 		return p
 	}
-	if p := DefaultPath(getenv); p != "" {
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p
+	if def := DefaultPath(getenv); def != "" {
+		if st, err := os.Stat(def); err == nil && st.Mode().IsRegular() {
+			return def
 		}
 	}
 	return ""

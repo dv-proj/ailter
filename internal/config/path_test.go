@@ -29,7 +29,7 @@ func TestDefaultPathFor(t *testing.T) {
 
 func TestResolvePath(t *testing.T) {
 	home := t.TempDir()
-	env := map[string]string{"XDG_CONFIG_HOME": home}
+	env := map[string]string{"XDG_CONFIG_HOME": home, "APPDATA": home} // APPDATA is what Windows uses
 	get := func(k string) string { return env[k] }
 	if got := ResolvePath("", get); got != "" {
 		t.Fatalf("no file yet: %q", got)
@@ -63,7 +63,7 @@ func TestLoadAllUsesPerUserFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	get := func(k string) string {
-		if k == "XDG_CONFIG_HOME" {
+		if k == "XDG_CONFIG_HOME" || k == "APPDATA" { // APPDATA is what Windows uses
 			return dir
 		}
 		return ""
