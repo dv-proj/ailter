@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// argTaskName is the schtasks switch that names the task.
+const argTaskName = "/TN"
+
 // schtasks drives one named Task Scheduler task.
 type schtasks struct{ name string }
 
@@ -32,7 +35,7 @@ func (t schtasks) Create(xml []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	_, werr := f.Write(xml)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
@@ -40,25 +43,25 @@ func (t schtasks) Create(xml []byte) error {
 	if werr != nil {
 		return werr
 	}
-	_, err = runSchtasks("/Create", "/TN", t.name, "/XML", f.Name(), "/F")
+	_, err = runSchtasks("/Create", argTaskName, t.name, "/XML", f.Name(), "/F")
 	return err
 }
 
 func (t schtasks) Run() error {
-	_, err := runSchtasks("/Run", "/TN", t.name)
+	_, err := runSchtasks("/Run", argTaskName, t.name)
 	return err
 }
 
 func (t schtasks) End() error {
-	_, err := runSchtasks("/End", "/TN", t.name)
+	_, err := runSchtasks("/End", argTaskName, t.name)
 	return err
 }
 
 func (t schtasks) Delete() error {
-	_, err := runSchtasks("/Delete", "/TN", t.name, "/F")
+	_, err := runSchtasks("/Delete", argTaskName, t.name, "/F")
 	return err
 }
 
 func (t schtasks) Query() (string, error) {
-	return runSchtasks("/Query", "/TN", t.name, "/FO", "CSV", "/NH")
+	return runSchtasks("/Query", argTaskName, t.name, "/FO", "CSV", "/NH")
 }

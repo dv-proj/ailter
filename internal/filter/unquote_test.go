@@ -1,9 +1,11 @@
-package filter
+package filter_test
 
 import (
 	"encoding/json"
 	"math/rand"
 	"testing"
+
+	"github.com/dv-proj/ailter/internal/filter"
 )
 
 func TestUnquoteMatchesEncodingJSON(t *testing.T) {
@@ -19,7 +21,7 @@ func TestUnquoteMatchesEncodingJSON(t *testing.T) {
 		if err := json.Unmarshal(quoted, &want); err != nil {
 			continue // invalid JSON never reaches the walker
 		}
-		if got, ok := unquote(raw); ok && got != want {
+		if got, ok := filter.Unquote(raw); ok && got != want {
 			t.Fatalf("%q: got %q want %q", raw, got, want)
 		}
 	}

@@ -29,7 +29,7 @@ func buildPhone(a any) (filter.Module, error) {
 	return &phoneModule{pp.MinDigits, pp.MaxDigits}, nil
 }
 
-func (m *phoneModule) Name() string { return "phone" }
+func (m *phoneModule) Name() string { return string(Phone) }
 
 func (m *phoneModule) MayMatch(text string) bool {
 	return denseDigits(text, m.min, (m.min-1)*4+1)

@@ -3,8 +3,8 @@ package filter
 import "testing"
 
 func TestCacheEviction(t *testing.T) {
-	const max = 2*cacheEntryCost + 2*cacheSpanCost // two entries with one span each
-	c := newCache(max)
+	const budget = 2*cacheEntryCost + 2*cacheSpanCost // two entries with one span each
+	c := newCache(budget)
 	k := func(i byte) (x [32]byte) { x[0] = i; return }
 	one := []span{{Start: 0, End: 1, Rule: 0, Action: ActionRedact}}
 	c.put(k(1), one)
@@ -21,11 +21,11 @@ func TestCacheEviction(t *testing.T) {
 			t.Errorf("entry %d evicted", i)
 		}
 	}
-	if c.size != max || c.lru.Len() != len(c.items) {
-		t.Errorf("size %d (want %d), lru %d, items %d", c.size, max, c.lru.Len(), len(c.items))
+	if c.size != budget || c.lru.Len() != len(c.items) {
+		t.Errorf("size %d (want %d), lru %d, items %d", c.size, budget, c.lru.Len(), len(c.items))
 	}
 	c.put(k(4), make([]span, 100)) // larger than the whole cache: not stored
-	if _, ok := c.get(k(4)); ok || c.size != max {
+	if _, ok := c.get(k(4)); ok || c.size != budget {
 		t.Errorf("oversize entry stored: size %d", c.size)
 	}
 	c.put(k(1), nil) // an existing key is not replaced

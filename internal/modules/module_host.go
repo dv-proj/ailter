@@ -28,21 +28,21 @@ type hostModule struct {
 	except []string // lower-case domains
 }
 
-// parseHost returns the lower-case domain and whether it is a TLD wildcard.
-func parseHost(h string) (domain string, tld bool, err error) {
+// parseHost returns the lower-case domain without a leading "*." (a one-label domain is allowed only as a wildcard).
+func parseHost(h string) (string, error) {
 	h = strings.ToLower(strings.TrimSpace(h))
 	wild := strings.HasPrefix(h, "*.")
 	h = strings.TrimPrefix(h, "*.")
 	labels := strings.Split(h, ".")
 	for _, l := range labels {
 		if !labelRe.MatchString(l) {
-			return "", false, fmt.Errorf("invalid host %q (ASCII/punycode labels only)", h)
+			return "", fmt.Errorf("invalid host %q (ASCII/punycode labels only)", h)
 		}
 	}
 	if len(labels) == 1 && !wild {
-		return "", false, fmt.Errorf("host %q has no dot; write *.%s to hide a whole top-level domain", h, h)
+		return "", fmt.Errorf("host %q has no dot; write *.%s to hide a whole top-level domain", h, h)
 	}
-	return h, wild && len(labels) == 1, nil
+	return h, nil
 }
 
 func buildModuleHost(a any) (filter.Module, error) {
@@ -50,7 +50,7 @@ func buildModuleHost(a any) (filter.Module, error) {
 	m := &hostModule{}
 	var alts []string
 	for i, h := range hp.Hosts {
-		d, _, err := parseHost(h)
+		d, err := parseHost(h)
 		if err != nil {
 			return nil, fmt.Errorf("hosts[%d]: %v", i, err)
 		}
@@ -61,7 +61,7 @@ func buildModuleHost(a any) (filter.Module, error) {
 		}
 	}
 	for i, h := range hp.Except {
-		d, _, err := parseHost(h)
+		d, err := parseHost(h)
 		if err != nil {
 			return nil, fmt.Errorf("except[%d]: %v", i, err)
 		}
@@ -73,7 +73,7 @@ func buildModuleHost(a any) (filter.Module, error) {
 	return m, nil
 }
 
-func (m *hostModule) Name() string { return "module_host" }
+func (m *hostModule) Name() string { return string(ModuleHost) }
 
 func (m *hostModule) MayMatch(text string) bool {
 	return m.re != nil && strings.IndexByte(text, '.') >= 0

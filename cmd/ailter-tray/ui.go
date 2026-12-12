@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"log"
-	"runtime"
+	"sync"
+	"time"
 
 	"fyne.io/systray"
 
+	"github.com/dv-proj/ailter/internal/platform"
 	"github.com/dv-proj/ailter/internal/tray"
 	"github.com/dv-proj/ailter/internal/tray/icons"
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // runUI shows the tray icon and blocks until the tray is quit.
@@ -43,16 +46,19 @@ func startProxy(opts tray.Options) {
 }
 
 func openFile(path string) {
-	if err := tray.Launch(tray.OpenCommand(runtime.GOOS, path)); err != nil {
+	if err := tray.Launch(tray.OpenCommand(platform.Current(), path)); err != nil {
 		log.Printf("open %s: %v", path, err)
 	}
 }
 
-func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, client *tray.Client) {
-	systray.SetIcon(icons.Data(icons.Stopped, runtime.GOOS))
-	systray.SetTooltip("ailter")
+// noteTTL is how long the result of a reload stays in the header and tooltip.
+const noteTTL = 15 * time.Second
 
-	header := systray.AddMenuItem("ailter", "")
+func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, client *tray.Client) {
+	systray.SetIcon(icons.Data(icons.Stopped, platform.Current()))
+	systray.SetTooltip(string(vocab.Ailter))
+
+	header := systray.AddMenuItem(string(vocab.Ailter), "")
 	header.Disable()
 	cfgItems := make([]*systray.MenuItem, tray.MaxConfigLines)
 	for i := range cfgItems {
@@ -68,6 +74,8 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 	if opts.Config != "" {
 		mConfig = systray.AddMenuItem("Open config", opts.Config)
 	}
+	mReload := systray.AddMenuItem("Reload config", "Apply the config file to the running proxy")
+	mReload.Hide()
 	mStart := systray.AddMenuItem("Start proxy", "Run ailter serve in the background")
 	mStart.Hide()
 	mQuit := systray.AddMenuItem("Quit tray", "Close this icon; the proxy keeps running")
@@ -78,26 +86,16 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 		}
 		return m.ClickedCh
 	}
-	go func() {
-		for {
-			select {
-			case <-clicked(mLog):
-				openFile(opts.Log)
-			case <-clicked(mConfig):
-				openFile(opts.Config)
-			case <-mStart.ClickedCh:
-				startProxy(opts)
-			case <-mQuit.ClickedCh:
-				cancel()
-				return
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-
-	lastIcon := icons.Kind("")
-	apply := func(s tray.State) {
+	var (
+		mu       sync.Mutex // the poller and the click handlers both redraw the menu
+		cur      tray.State
+		note     string // result of the last reload, shown for noteTTL
+		noteGen  int
+		lastIcon icons.Kind // "" until the first icon is set
+	)
+	render := func() { // the caller holds mu
+		s := cur
+		s.Note = note
 		m := tray.BuildMenu(s, opts.Ailter != "")
 		header.SetTitle(m.Header)
 		for i, it := range cfgItems {
@@ -113,26 +111,67 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 		} else {
 			mStart.Hide()
 		}
+		if m.ShowReload {
+			mReload.Show()
+		} else {
+			mReload.Hide()
+		}
 		systray.SetTooltip(m.Tooltip)
-		if k := iconKind(m.Icon); k != lastIcon {
-			lastIcon = k
-			systray.SetIcon(icons.Data(k, runtime.GOOS))
+		if m.Icon != lastIcon {
+			lastIcon = m.Icon
+			systray.SetIcon(icons.Data(m.Icon, platform.Current()))
 		}
 	}
+	apply := func(s tray.State) {
+		mu.Lock()
+		defer mu.Unlock()
+		cur = s
+		render()
+	}
+	reload := func() {
+		res, err := client.Reload(ctx)
+		if err != nil {
+			log.Printf("reload: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		note = tray.ReloadNote(res, err)
+		noteGen++
+		gen := noteGen
+		render()
+		time.AfterFunc(noteTTL, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if gen == noteGen {
+				note = ""
+				render()
+			}
+		})
+	}
+	go func() {
+		for {
+			select {
+			case <-clicked(mLog):
+				openFile(opts.Log)
+			case <-clicked(mConfig):
+				openFile(opts.Config)
+			case <-mReload.ClickedCh:
+				go reload()
+			case <-mStart.ClickedCh:
+				startProxy(opts)
+			case <-mQuit.ClickedCh:
+				cancel()
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
 	if opts.StatusOff {
 		apply(tray.State{Off: true})
 		return
 	}
 	p := &tray.Poller{Fetcher: client, Interval: opts.Interval, OnChange: apply}
 	go p.Run(ctx)
-}
-
-func iconKind(k tray.IconKind) icons.Kind {
-	switch k {
-	case tray.IconStopped:
-		return icons.Stopped
-	case tray.IconDryRun:
-		return icons.DryRun
-	}
-	return icons.Running
 }

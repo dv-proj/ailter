@@ -38,7 +38,7 @@ func buildIP(a any) (filter.Module, error) {
 	return &ipModule{p: pp}, nil
 }
 
-func (m *ipModule) Name() string { return "ip" }
+func (m *ipModule) Name() string { return string(IP) }
 
 func (m *ipModule) mayV4(text string) bool {
 	return strings.IndexByte(text, '.') >= 0 && denseDigits(text, 4, 15)
@@ -96,8 +96,7 @@ func isIPWordByte(text string, i int) bool {
 	if i < 0 || i >= len(text) {
 		return false
 	}
-	c := text[i]
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+	return isWordByte(text[i])
 }
 
 func isLocalIP(a netip.Addr) bool {

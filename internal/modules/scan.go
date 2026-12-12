@@ -67,6 +67,15 @@ func isWordByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
 }
 
+// group1 returns the span of capture group 1 when it took part in the match,
+// otherwise the span of the whole match (idx comes from FindAll...Index).
+func group1(idx []int) (s, e int) {
+	if len(idx) >= 4 && idx[2] >= 0 {
+		return idx[2], idx[3]
+	}
+	return idx[0], idx[1]
+}
+
 type window struct{ s, e int }
 
 // keywordLineWindows returns merged windows [line start, end of the next

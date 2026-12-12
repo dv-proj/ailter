@@ -5,7 +5,7 @@ import "github.com/dv-proj/ailter/internal/filter"
 // Card: 13-19 digit numbers that pass the Luhn check.
 func buildCard(any) (filter.Module, error) {
 	return &regexModule{
-		name: "card",
+		name: string(Card),
 		patterns: []pat{p(`\b\d(?:[ -]?\d){12,18}\b`, func(s string) bool {
 			d := digits(s)
 			if len(d) < 13 || len(d) > 19 {

@@ -1,6 +1,6 @@
 module github.com/dv-proj/ailter
 
-go 1.24
+go 1.27
 
 require fyne.io/systray v1.11.0
 

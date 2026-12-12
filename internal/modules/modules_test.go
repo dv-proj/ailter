@@ -1,11 +1,13 @@
 package modules_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/filter"
+	"github.com/dv-proj/ailter/internal/modules"
 )
 
 func engine(t *testing.T, cfg string) *filter.Engine {
@@ -43,17 +45,17 @@ func TestRedact(t *testing.T) {
 		{"call 8 916 123 45 67", "call [PHONE_1]"},
 		{"mail me: ivan.petrov@example.com", "mail me: [EMAIL_1]"},
 		{"key ghp_abcdefghijklmnopqrstuvwxyz0123456789", "key [TOKEN_1]"},
-		{"AKIAIOSFODNN7EXAMPLE", "[TOKEN_1]"},
+		{"AKIAIOSFODNN7EXAMPLE", tokenMasked},
 		{"password = hunter2hunter2", "password = [TOKEN_1]"},
 		{"Authorization: Bearer abcdefghijklmnopqrstuvwx", "Authorization: Bearer [TOKEN_1]"},
-		{"card 4111 1111 1111 1111", "card [CARD_1]"},
+		{cardText, "card [CARD_1]"},
 		{"order 1234567890123", "order [PHONE_1]"}, // fails Luhn, still 6+ digits
 		{"version 1.2.3 on 12345", "version 1.2.3 on 12345"},
 		{"tel 12-34-56", "tel [PHONE_1]"},
 		{"date 2026-12-11", "date [PHONE_1]"},
-		{"id ABCDEFGHIJKLMNOPQRSTUVWXYZ end", "id [TOKEN_1] end"},
-		{"id aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH end", "id [TOKEN_1] end"},
-		{"id a1b2c3d4e5f6g7h8i9j0k1 end", "id [TOKEN_1] end"},
+		{idLongText, idLongMasked},
+		{"id aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH end", idLongMasked},
+		{"id a1b2c3d4e5f6g7h8i9j0k1 end", idLongMasked},
 		{"short ABCDEFGH and snake_case_identifier_that_is_long", "short ABCDEFGH and snake_case_identifier_that_is_long"},
 		{"a@b.com and a@b.com and c@d.org", "[EMAIL_1] and [EMAIL_1] and [EMAIL_2]"},
 	})
@@ -121,14 +123,14 @@ func TestIP(t *testing.T) {
 // Acceptance 11.
 func TestTokenFormats(t *testing.T) {
 	run(t, "", []tc{
-		{"AIzaSyA-1234567890abcdefghijklmnopqrstu", "[TOKEN_1]"},
+		{"AIzaSyA-1234567890abcdefghijklmnopqrstu", tokenMasked},
 		{"bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ end", "bot [TOKEN_1] end"},
-		{"sk_live_abcdefghijklmnop1234", "[TOKEN_1]"},
-		{"glpat-abcdefghijklmnopqrst", "[TOKEN_1]"},
+		{"sk_live_abcdefghijklmnop1234", tokenMasked},
+		{"glpat-abcdefghijklmnopqrst", tokenMasked},
 		{"AccountKey=" + strings.Repeat("Ab1+", 12) + "==", "AccountKey=[TOKEN_1]"},
 		{"Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Basic [TOKEN_1]"},
 		{"a basic configuration here", "a basic configuration here"},
-		{"https://hooks.slack.com/services/T000/B000/XXXXXXXX", "[TOKEN_1]"},
+		{"https://hooks.slack.com/services/T000/B000/XXXXXXXX", tokenMasked},
 	})
 }
 
@@ -150,7 +152,7 @@ func TestGenericChecks(t *testing.T) {
 		{"AAAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA"},
 	})
 	run(t, `{"modules":{"token":{"params":{"generic":false}}}}`, []tc{
-		{"id ABCDEFGHIJKLMNOPQRSTUVWXYZ end", "id ABCDEFGHIJKLMNOPQRSTUVWXYZ end"},
+		{idLongText, idLongText},
 	})
 }
 
@@ -191,7 +193,7 @@ func TestCustom(t *testing.T) {
 func TestResolution(t *testing.T) {
 	run(t, "", []tc{
 		{"192.168.1.10 555-1234", "192.168.1.10 [PHONE_1]"},
-		{"card 4111 1111 1111 1111", "card [CARD_1]"},
+		{cardText, "card [CARD_1]"},
 	})
 }
 
@@ -208,7 +210,7 @@ func TestAllow(t *testing.T) {
 }
 
 func TestPriorityOverride(t *testing.T) {
-	run(t, `{"modules":{"phone":{"priority":99}}}`, []tc{{"card 4111 1111 1111 1111", "card [PHONE_1]"}})
+	run(t, `{"modules":{"phone":{"priority":99}}}`, []tc{{cardText, "card [PHONE_1]"}})
 	run(t, `{"modules":{"phone":{"label":"TEL"},"email":"off"}}`, []tc{{"a@b.com 123456", "a@b.com [TEL_1]"}})
 	run(t, `{"modules":{"phone":{"params":{"min_digits":7}}}}`, []tc{{"123456 x 1234567", "123456 x [PHONE_1]"}})
 }
@@ -238,4 +240,22 @@ func mustConfig(s string) *config.Config {
 		panic(err)
 	}
 	return c
+}
+
+func TestCatalogueDocs(t *testing.T) {
+	for _, s := range modules.Catalogue() {
+		if s.Doc == "" || strings.ContainsAny(s.Doc, "\u2014\u2013") {
+			t.Errorf("%s: Doc is empty or has a dash", s.Name)
+		}
+		if s.ExampleParams != nil {
+			if _, err := json.Marshal(s.ExampleParams()); err != nil {
+				t.Errorf("%s: %v", s.Name, err)
+			}
+		}
+	}
+	for _, n := range modules.ExclusionNames() {
+		if _, err := modules.BuildExclusion(n); err != nil {
+			t.Errorf("%v", err)
+		}
+	}
 }

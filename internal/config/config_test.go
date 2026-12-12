@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/mode"
 )
 
 // Acceptance 1.
@@ -30,7 +31,7 @@ func TestOldFormat(t *testing.T) {
 // Acceptance 2.
 func TestInvalid(t *testing.T) {
 	cases := []struct{ cfg, field string }{
-		{`{"bogus":1}`, "bogus"},
+		{`{"bogus":1}`, bogusKey},
 		{`{"modules":{"nope":"redact"}}`, "modules.nope"},
 		{`{"modules":{"phone":{"params":{"zzz":1}}}}`, "zzz"},
 		{`{"modules":{"phone":{"oops":1}}}`, "oops"},
@@ -46,21 +47,21 @@ func TestInvalid(t *testing.T) {
 		{`{"custom":[{"name":"ab","label":"PHONE","literals":["a"]}]}`, "duplicate label"},
 		{`{"allow":["re:("]}`, "allow[0]"},
 		{`{"exclude":["nothing"]}`, "exclude[0]"},
-		{`{"listen":"0.0.0.0:8787"}`, "listen"},
-		{`{"listen":":8787"}`, "listen"},
-		{`{"status_listen":"0.0.0.0:8786"}`, "status_listen"},
+		{`{"listen":"0.0.0.0:8787"}`, keyListen},
+		{`{"listen":":8787"}`, keyListen},
+		{`{"status_listen":"0.0.0.0:8786"}`, config.KeyStatusListen},
 		{`{"status_listen":"192.168.1.5:8786"}`, "loopback"},
 		{`{"status_listen":"example.com:8786"}`, "loopback"},
-		{`{"status_listen":":8786"}`, "status_listen"},
-		{`{"status_listen":"127.0.0.1"}`, "status_listen"},
-		{`{"status_listen":"127.0.0.1:0"}`, "port"},
-		{`{"status_listen":"127.0.0.1:70000"}`, "port"},
-		{`{"status_listen":"127.0.0.1:http"}`, "port"},
-		{`{"status_listen":""}`, "status_listen"},
-		{`{"status_listen":"127.0.0.1:8787"}`, "same address as listen"},
-		{`{"listen":"localhost:9000","status_listen":"127.0.0.1:9000"}`, "same address as listen"},
-		{`{"upstream":"api.z.ai"}`, "upstream"},
-		{`{"mode":"loose"}`, "mode"},
+		{`{"status_listen":":8786"}`, config.KeyStatusListen},
+		{`{"status_listen":"127.0.0.1"}`, config.KeyStatusListen},
+		{`{"status_listen":"127.0.0.1:0"}`, portWord},
+		{`{"status_listen":"127.0.0.1:70000"}`, portWord},
+		{`{"status_listen":"127.0.0.1:http"}`, portWord},
+		{`{"status_listen":""}`, config.KeyStatusListen},
+		{`{"status_listen":"127.0.0.1:8787"}`, msgSameAddr},
+		{`{"listen":"localhost:9000","status_listen":"127.0.0.1:9000"}`, msgSameAddr},
+		{`{"upstream":"api.z.ai"}`, keyUpstream},
+		{`{"mode":"loose"}`, keyMode},
 		{`{"placeholder":"x{LABEL}{N}"}`, "placeholder"},
 		{`{"placeholder":"[{LABEL}]"}`, "placeholder"},
 		{`{"max_body_mb":0}`, "max_body_mb"},
@@ -70,14 +71,14 @@ func TestInvalid(t *testing.T) {
 		{`{"log":{"max_mb":0}}`, "log.max_mb"},
 		{`{"log":{"keep":0}}`, "log.keep"},
 		{`{"log":{"keep":21}}`, "log.keep"},
-		{`{"network":{"proxy":"ftp://h:21"}}`, "network.proxy"},
-		{`{"network":{"proxy":"h:3128"}}`, "network.proxy"},
-		{`{"network":{"proxy":"http://"}}`, "network.proxy"},
-		{`{"network":{"proxy":""}}`, "network.proxy"},
+		{`{"network":{"proxy":"ftp://h:21"}}`, keyNetworkProxy},
+		{`{"network":{"proxy":"h:3128"}}`, keyNetworkProxy},
+		{`{"network":{"proxy":"http://"}}`, keyNetworkProxy},
+		{`{"network":{"proxy":""}}`, keyNetworkProxy},
 		{`{"network":{"bind":"0.0.0.0"}}`, "network.bind"},
 		{`{"network":{"ca_file":"/nonexistent/ca.pem"}}`, "network.ca_file"},
 		{`{"network":{"dial_timeout_ms":5}}`, "network.dial_timeout_ms"},
-		{`{"network":{"bogus":1}}`, "bogus"},
+		{`{"network":{"bogus":1}}`, bogusKey},
 		{`{"modules":{"ru_inn":{"params":{"require_context":true,"context":[]}}}}`, "modules.ru_inn"},
 	}
 	for _, c := range cases {
@@ -95,7 +96,7 @@ func TestInvalid(t *testing.T) {
 	}
 	for _, l := range []string{"127.0.0.1:1", "[::1]:1", "localhost:1"} {
 		if _, err := config.Parse([]byte(`{"listen":"` + l + `"}`)); err != nil {
-			t.Errorf("%s: %v", l, err)
+			t.Errorf(fmtNameErr, l, err)
 		}
 	}
 }
@@ -103,25 +104,25 @@ func TestInvalid(t *testing.T) {
 // Acceptance 3: flag > env > file > defaults.
 func TestPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	file := filepath.Join(dir, "c.json")
+	file := filepath.Join(dir, cfgJSONName)
 	if err := os.WriteFile(file, []byte(`{"a":{"listen":"127.0.0.1:1111","upstream":"https://file.example","mode":"dry_run","log":{"level":"warn"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{"AILTER_LISTEN": "127.0.0.1:2222", "AILTER_UPSTREAM": "https://env.example"}
+	env := map[string]string{"AILTER_LISTEN": "127.0.0.1:2222", "AILTER_UPSTREAM": envUpstream}
 	cases := []struct {
 		name   string
 		o      config.Overrides
 		env    map[string]string
 		listen string
 		up     string
-		mode   string
-		level  string
+		mode   mode.Mode
+		level  config.LogLevel
 	}{
-		{"defaults", config.Overrides{}, nil, "127.0.0.1:8787", "https://api.z.ai", "enforce", "info"},
-		{"file", config.Overrides{Config: file}, nil, "127.0.0.1:1111", "https://file.example", "dry_run", "warn"},
-		{"env over file", config.Overrides{Config: file}, env, "127.0.0.1:2222", "https://env.example", "dry_run", "warn"},
-		{"flag over env", config.Overrides{Config: file, Listen: "127.0.0.1:3333", Mode: "enforce", LogLevel: "debug"}, env, "127.0.0.1:3333", "https://env.example", "enforce", "debug"},
-		{"config from env", config.Overrides{}, map[string]string{"AILTER_CONFIG": file, "AILTER_MODE": "enforce"}, "127.0.0.1:1111", "https://file.example", "enforce", "warn"},
+		{"defaults", config.Overrides{}, nil, addrDefault, "https://api.z.ai", mode.Enforce, config.LogLevelInfo},
+		{"file", config.Overrides{Config: file}, nil, "127.0.0.1:1111", "https://file.example", mode.DryRun, config.LogLevelWarn},
+		{"env over file", config.Overrides{Config: file}, env, "127.0.0.1:2222", envUpstream, mode.DryRun, config.LogLevelWarn},
+		{"flag over env", config.Overrides{Config: file, Listen: "127.0.0.1:3333", Mode: valEnforce, LogLevel: "debug"}, env, "127.0.0.1:3333", envUpstream, mode.Enforce, config.LogLevelDebug},
+		{"config from env", config.Overrides{}, map[string]string{"AILTER_CONFIG": file, "AILTER_MODE": valEnforce}, "127.0.0.1:1111", "https://file.example", mode.Enforce, config.LogLevelWarn},
 	}
 	for _, c := range cases {
 		e := c.env
@@ -130,13 +131,13 @@ func TestPrecedence(t *testing.T) {
 		}
 		cfg, err := config.Load(c.o, func(k string) string { return e[k] })
 		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
+			t.Fatalf(fmtNameErr, c.name, err)
 		}
 		if cfg.Listen != c.listen || cfg.Upstream != c.up || cfg.Mode != c.mode || cfg.Log.Level != c.level {
 			t.Errorf("%s: got %s %s %s %s", c.name, cfg.Listen, cfg.Upstream, cfg.Mode, cfg.Log.Level)
 		}
 	}
-	if _, err := config.Load(config.Overrides{Mode: "bogus"}, func(string) string { return "" }); err == nil {
+	if _, err := config.Load(config.Overrides{Mode: bogusKey}, func(string) string { return "" }); err == nil {
 		t.Error("bad flag value accepted")
 	}
 }
@@ -168,7 +169,7 @@ func TestNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := c.Network; n.Proxy != "env" || n.Bind != "" || n.DialTimeoutMS != 10000 {
+	if n := c.Network; n.Proxy != valEnv || n.Bind != "" || n.DialTimeoutMS != 10000 {
 		t.Errorf("defaults: %+v", n)
 	}
 	pem := filepath.Join(t.TempDir(), "bad.pem")
@@ -181,7 +182,7 @@ func TestNetwork(t *testing.T) {
 	for _, p := range []string{"none", "http://127.0.0.1:3128", "socks5h://u:p@127.0.0.1:1080"} {
 		c, err := config.Parse([]byte(`{"network":{"proxy":"` + p + `","bind":"wg0"}}`))
 		if err != nil {
-			t.Errorf("%s: %v", p, err)
+			t.Errorf(fmtNameErr, p, err)
 			continue
 		}
 		if len(c.Warnings()) != 0 {
@@ -189,7 +190,7 @@ func TestNetwork(t *testing.T) {
 		}
 	}
 	// A partial object keeps the other defaults.
-	if c, err := config.Parse([]byte(`{"network":{"bind":"Ethernet 2"}}`)); err != nil || c.Network.Proxy != "env" {
+	if c, err := config.Parse([]byte(`{"network":{"bind":"Ethernet 2"}}`)); err != nil || c.Network.Proxy != valEnv {
 		t.Errorf("partial: %v", err)
 	}
 	c, err = config.Parse([]byte(`{"network":{"proxy":"http://bob:hunter2@proxy.corp:3128"}}`))
@@ -218,10 +219,10 @@ func TestNetwork(t *testing.T) {
 
 func TestStatusListen(t *testing.T) {
 	c, err := config.Parse([]byte(`{}`))
-	if err != nil || c.StatusListen != "off" {
+	if err != nil || c.StatusListen != valOff {
 		t.Fatalf("default must be off: %v %q", err, c.StatusListen)
 	}
-	for _, v := range []string{"off", "127.0.0.1:9", "[::1]:8786", "localhost:65535", "127.0.0.2:8786"} {
+	for _, v := range []string{valOff, "127.0.0.1:9", "[::1]:8786", "localhost:65535", "127.0.0.2:8786"} {
 		if _, err := config.Parse([]byte(`{"status_listen":"` + v + `"}`)); err != nil {
 			t.Errorf("%s rejected: %v", v, err)
 		}
@@ -238,7 +239,7 @@ func TestStatusListen(t *testing.T) {
 
 func writeCfg(t *testing.T, body string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "c.json")
+	p := filepath.Join(t.TempDir(), cfgJSONName)
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +254,7 @@ func TestStatusListenSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, v := range vals {
-			if v.Path == "status_listen" {
+			if v.Path == config.KeyStatusListen {
 				return v.Value + " " + v.Source
 			}
 		}
@@ -268,8 +269,8 @@ func TestStatusListenSources(t *testing.T) {
 	if got := src(all[0]); got != `"off" source code` {
 		t.Errorf("default: %s", got)
 	}
-	all, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "off"}, noEnv)
-	if err != nil || all[0].StatusListen != "off" || all[1].StatusListen != "off" || src(all[1]) != `"off" flag -status-listen` {
+	all, err = config.LoadAll(config.Overrides{Config: f, StatusListen: valOff}, noEnv)
+	if err != nil || all[0].StatusListen != valOff || all[1].StatusListen != valOff || src(all[1]) != `"off" flag -status-listen` {
 		t.Errorf("flag: %v %v", err, all)
 	}
 	env := func(k string) string {
@@ -286,7 +287,7 @@ func TestStatusListenSources(t *testing.T) {
 	if err != nil || all[1].StatusListen != "127.0.0.1:9200" {
 		t.Errorf("flag over env: %v", err)
 	}
-	if _, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "0.0.0.0:9200"}, noEnv); err == nil || !strings.Contains(err.Error(), "status_listen") {
+	if _, err = config.LoadAll(config.Overrides{Config: f, StatusListen: "0.0.0.0:9200"}, noEnv); err == nil || !strings.Contains(err.Error(), config.KeyStatusListen) {
 		t.Errorf("bad flag: %v", err)
 	}
 }
@@ -308,7 +309,7 @@ func TestStatusListenShared(t *testing.T) {
 	}
 	vals, _ := all[0].Explain()
 	for _, v := range vals {
-		if v.Path == "status_listen" && v.Source != "b" {
+		if v.Path == config.KeyStatusListen && v.Source != "b" {
 			t.Errorf("source of the shared value: %q", v.Source)
 		}
 	}
@@ -318,7 +319,7 @@ func TestStatusListenShared(t *testing.T) {
 	}
 	// conflict names both configs
 	_, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"127.0.0.1:9301"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`)
-	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), `"b"`) || !strings.Contains(err.Error(), "status_listen") {
+	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), `"b"`) || !strings.Contains(err.Error(), config.KeyStatusListen) {
 		t.Errorf("conflict: %v", err)
 	}
 	if _, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"off"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`); err == nil {
@@ -326,7 +327,7 @@ func TestStatusListenShared(t *testing.T) {
 	}
 	// equal to the listen of another config
 	_, err = load(`{"a":{"listen":"127.0.0.1:9400","status_listen":"127.0.0.1:9401"},"b":{"listen":"127.0.0.1:9401"}}`)
-	if err == nil || !strings.Contains(err.Error(), "same address as listen") || !strings.Contains(err.Error(), `"b"`) {
+	if err == nil || !strings.Contains(err.Error(), msgSameAddr) || !strings.Contains(err.Error(), `"b"`) {
 		t.Errorf("equal to another listen: %v", err)
 	}
 	// off never collides
@@ -340,5 +341,24 @@ func TestStatusListenShared(t *testing.T) {
 	// switched on: it collides with a listen
 	if _, err = load(`{"_default":{"status_listen":"127.0.0.1:8786"},"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:8786"}}`); err == nil {
 		t.Error("another config listening on the status port accepted")
+	}
+}
+
+// "pass" is an internal engine action: a config may only say redact, block or off.
+func TestBadActionRejected(t *testing.T) {
+	for _, doc := range []string{
+		`{"modules":{"token":"pass"}}`,
+		`{"modules":{"phone":{"action":"bogus"}}}`,
+		`{"custom":[{"name":"x1","literals":["a"],"action":"pass"}]}`,
+	} {
+		_, err := config.Parse([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "must be redact, block or off") {
+			t.Errorf(fmtNameErr, doc, err)
+		}
+	}
+	for _, doc := range []string{`{"mode":"x"}`, `{"log":{"level":"trace"}}`, `{"log":{"format":"yaml"}}`} {
+		if _, err := config.Parse([]byte(doc)); err == nil {
+			t.Errorf("%s accepted", doc)
+		}
 	}
 }

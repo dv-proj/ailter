@@ -5,27 +5,29 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/dv-proj/ailter/internal/filter"
+	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/modules"
 	"github.com/dv-proj/ailter/internal/netx"
 )
 
 type effModule struct {
-	Action   string   `json:"action"`
-	Priority int      `json:"priority"`
-	Label    string   `json:"label"`
-	Allow    []string `json:"allow"`
-	Params   any      `json:"params,omitempty"`
+	Action   filter.Action `json:"action"`
+	Priority int           `json:"priority"`
+	Label    string        `json:"label"`
+	Allow    []string      `json:"allow"`
+	Params   any           `json:"params,omitempty"`
 }
 
 type effCustom struct {
-	Name          string   `json:"name"`
-	Label         string   `json:"label"`
-	Action        string   `json:"action"`
-	Priority      int      `json:"priority"`
-	Literals      []string `json:"literals"`
-	CaseSensitive bool     `json:"case_sensitive"`
-	Patterns      []string `json:"patterns"`
-	Allow         []string `json:"allow"`
+	Name          string        `json:"name"`
+	Label         string        `json:"label"`
+	Action        filter.Action `json:"action"`
+	Priority      int           `json:"priority"`
+	Literals      []string      `json:"literals"`
+	CaseSensitive bool          `json:"case_sensitive"`
+	Patterns      []string      `json:"patterns"`
+	Allow         []string      `json:"allow"`
 }
 
 type effective struct {
@@ -33,7 +35,7 @@ type effective struct {
 	StatusListen  string               `json:"status_listen"`
 	AllowRemote   bool                 `json:"allow_remote"`
 	Upstream      string               `json:"upstream"`
-	Mode          string               `json:"mode"`
+	Mode          mode.Mode            `json:"mode"`
 	Restore       bool                 `json:"restore"`
 	Placeholder   string               `json:"placeholder"`
 	MaxBodyMB     int                  `json:"max_body_mb"`
@@ -66,11 +68,11 @@ func (c *Config) Effective() ([]byte, error) {
 		Modules: map[string]effModule{}, Custom: []effCustom{},
 		Network: c.Network,
 	}
-	e.Network.Proxy = netx.RedactProxy(c.Network.Proxy)
+	e.Network.Proxy = netx.ProxySetting(netx.RedactProxy(string(c.Network.Proxy)))
 	e.Upstream = netx.RedactProxy(c.Upstream)
 	for _, s := range modules.Catalogue() {
-		mc := c.Modules[s.Name]
-		m := effModule{Action: string(s.Action), Priority: s.Priority,
+		mc := c.Modules[string(s.Name)]
+		m := effModule{Action: s.Action, Priority: s.Priority,
 			Label: s.Label, Allow: nz(mc.Allow)}
 		if mc.Action != "" {
 			m.Action = mc.Action
@@ -86,7 +88,7 @@ func (c *Config) Effective() ([]byte, error) {
 			return nil, err
 		}
 		m.Params = nonNilSlices(p)
-		e.Modules[s.Name] = m
+		e.Modules[string(s.Name)] = m
 	}
 	for _, cu := range c.Custom {
 		ec := effCustom{Name: cu.Name, Label: cu.Label, Action: cu.Action, Priority: modules.CustomPriority,
@@ -95,7 +97,7 @@ func (c *Config) Effective() ([]byte, error) {
 			ec.Label = strings.ToUpper(cu.Name)
 		}
 		if ec.Action == "" {
-			ec.Action = "redact"
+			ec.Action = filter.ActionRedact
 		}
 		if cu.Priority != nil {
 			ec.Priority = *cu.Priority

@@ -16,7 +16,7 @@ type privateKey struct{}
 
 func buildPrivateKey(any) (filter.Module, error) { return privateKey{}, nil }
 
-func (privateKey) Name() string { return "private_key" }
+func (privateKey) Name() string { return string(PrivateKey) }
 
 func (privateKey) MayMatch(text string) bool { return strings.Contains(text, "-----BEGIN") }
 

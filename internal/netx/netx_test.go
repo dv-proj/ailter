@@ -1,4 +1,4 @@
-package netx
+package netx_test
 
 import (
 	"bufio"
@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dv-proj/ailter/internal/netx"
 )
 
 func get(t *testing.T, tr *http.Transport, u string) (*http.Response, error) {
@@ -47,13 +49,13 @@ func writeCA(t *testing.T, srv *httptest.Server) string {
 }
 
 func TestParseProxy(t *testing.T) {
-	for _, s := range []string{"env", "none", "http://127.0.0.1:3128", "https://p.example:443", "socks5://u:p@h:1080", "socks5h://127.0.0.1:1080"} {
-		if _, err := ParseProxy(s); err != nil {
+	for _, s := range []netx.ProxySetting{netx.ProxyEnv, netx.ProxyNone, "http://127.0.0.1:3128", "https://p.example:443", "socks5://u:p@h:1080", "socks5h://127.0.0.1:1080"} {
+		if _, err := netx.ParseProxy(s); err != nil {
 			t.Errorf("%s: %v", s, err)
 		}
 	}
-	for _, s := range []string{"", "ftp://h:21", "h:3128", "http://", "http:///x", "socks4://h:1", "http://h:99999", "http://u:secretpw@h:%zz"} {
-		_, err := ParseProxy(s)
+	for _, s := range []netx.ProxySetting{"", "ftp://h:21", "h:3128", "http://", "http:///x", "socks4://h:1", "http://h:99999", "http://u:secretpw@h:%zz"} {
+		_, err := netx.ParseProxy(s)
 		if err == nil {
 			t.Errorf("%q accepted", s)
 		} else if strings.Contains(err.Error(), "secretpw") {
@@ -64,13 +66,13 @@ func TestParseProxy(t *testing.T) {
 
 func TestRedactProxy(t *testing.T) {
 	cases := map[string]string{
-		"env":                        "env",
+		string(netx.ProxyEnv):        "env",
 		"http://h:3128":              "http://h:3128",
 		"http://user:pw@h:3128":      "http://***@h:3128",
 		"socks5h://user@127.0.0.1:1": "socks5h://***@127.0.0.1:1",
 	}
 	for in, want := range cases {
-		if got := RedactProxy(in); got != want {
+		if got := netx.RedactProxy(in); got != want {
 			t.Errorf("%s: got %s want %s", in, got, want)
 		}
 	}
@@ -82,27 +84,27 @@ func TestNewErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		o    Options
+		o    netx.Options
 		want string
 	}{
-		{Options{Proxy: "ftp://x:1"}, "proxy"},
-		{Options{Bind: "0.0.0.0"}, "bind"},
-		{Options{Bind: "a/b"}, "bind"},
-		{Options{CAFile: filepath.Join(t.TempDir(), "missing.pem")}, "ca_file"},
-		{Options{CAFile: bad}, "ca_file"},
+		{netx.Options{Proxy: "ftp://x:1"}, "proxy"},
+		{netx.Options{Bind: "0.0.0.0"}, "bind"},
+		{netx.Options{Bind: "a/b"}, "bind"},
+		{netx.Options{CAFile: filepath.Join(t.TempDir(), "missing.pem")}, "ca_file"},
+		{netx.Options{CAFile: bad}, "ca_file"},
 	} {
-		if _, err := New(c.o); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := netx.New(c.o); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: err = %v, want mention of %s", c.o, err, c.want)
 		}
 	}
 }
 
 func TestProxyModes(t *testing.T) {
-	tr, err := New(Options{})
+	tr, err := netx.New(netx.Options{})
 	if err != nil || tr.Proxy == nil || !tr.ForceAttemptHTTP2 {
 		t.Fatalf("default: %v %v", tr, err)
 	}
-	tr, err = New(Options{Proxy: "none"})
+	tr, err = netx.New(netx.Options{Proxy: netx.ProxyNone})
 	if err != nil || tr.Proxy != nil {
 		t.Fatalf("none: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestHTTPProxyPlain(t *testing.T) {
 	}))
 	defer px.Close()
 	pu, _ := url.Parse(px.URL)
-	tr, err := New(Options{Proxy: "http://bob:pw@" + pu.Host})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxySetting("http://bob:pw@" + pu.Host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +141,7 @@ func TestHTTPProxyPlain(t *testing.T) {
 		t.Errorf("proxy saw %q auth %q", seen, auth)
 	}
 	// "none" ignores the proxy and goes direct.
-	tr, _ = New(Options{Proxy: "none"})
+	tr, _ = netx.New(netx.Options{Proxy: netx.ProxyNone})
 	r, err = get(t, tr, up.URL)
 	if err != nil || body(t, r) != "direct" {
 		t.Errorf("none: %v", err)
@@ -158,7 +160,7 @@ func connectProxy(t *testing.T, wantAuth bool, hits *sync.Map) *httptest.Server 
 			http.Error(w, "auth", http.StatusProxyAuthRequired)
 			return
 		}
-		dst, err := net.Dial("tcp", r.Host)
+		dst, err := net.Dial(netTCP, r.Host)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -185,14 +187,14 @@ func TestHTTPProxyConnectWithCA(t *testing.T) {
 	u, _ := url.Parse(up.URL)
 
 	// Without the CA the server certificate is rejected.
-	tr, err := New(Options{Proxy: "http://bob:pw@" + pu.Host})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxySetting("http://bob:pw@" + pu.Host)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := get(t, tr, up.URL); err == nil {
 		t.Fatal("untrusted certificate accepted")
 	}
-	tr, err = New(Options{Proxy: "http://bob:pw@" + pu.Host, CAFile: writeCA(t, up)})
+	tr, err = netx.New(netx.Options{Proxy: netx.ProxySetting("http://bob:pw@" + pu.Host), CAFile: writeCA(t, up)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +214,7 @@ func TestHTTPProxyConnectWithCA(t *testing.T) {
 // domain name to a real address, which proves that the proxy resolves names.
 func socksServer(t *testing.T, resolve map[string]string, domains chan<- string) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen(netTCP, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +262,7 @@ func socksServer(t *testing.T, resolve map[string]string, domains chan<- string)
 				if a, ok := resolve[host]; ok {
 					addr = a
 				}
-				dst, err := net.Dial("tcp", addr)
+				dst, err := net.Dial(netTCP, addr)
 				if err != nil {
 					_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 					return
@@ -282,7 +284,7 @@ func TestSocks5h(t *testing.T) {
 	domains := make(chan string, 4)
 	addr := socksServer(t, map[string]string{"only-the-proxy-knows.invalid": u.Host}, domains)
 	for _, scheme := range []string{"socks5h", "socks5"} {
-		tr, err := New(Options{Proxy: scheme + "://user:pw@" + addr})
+		tr, err := netx.New(netx.Options{Proxy: netx.ProxySetting(scheme + "://user:pw@" + addr)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +307,7 @@ func TestSocks5h(t *testing.T) {
 }
 
 func TestBindSourceIP(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != osLinux {
 		t.Skip("127.0.0.0/8 is bound to loopback as a whole only on Linux")
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +317,7 @@ func TestBindSourceIP(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 
-	tr, err := New(Options{Proxy: "none", Bind: "127.0.0.2"})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxyNone, Bind: "127.0.0.2"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +329,7 @@ func TestBindSourceIP(t *testing.T) {
 		t.Errorf("source = %s", got)
 	}
 	// Bound dial to a hostname (resolved by the system resolver).
-	tr, _ = New(Options{Proxy: "none", Bind: "127.0.0.3"})
+	tr, _ = netx.New(netx.Options{Proxy: netx.ProxyNone, Bind: "127.0.0.3"})
 	r, err = get(t, tr, "http://localhost:"+u.Port())
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +338,7 @@ func TestBindSourceIP(t *testing.T) {
 		t.Errorf("source via localhost = %s", got)
 	}
 	// The dial to the proxy is bound too.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen(netTCP, "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +353,7 @@ func TestBindSourceIP(t *testing.T) {
 		seen <- host
 		_ = c.Close()
 	}()
-	tr, _ = New(Options{Proxy: "http://" + l.Addr().String(), Bind: "127.0.0.4"})
+	tr, _ = netx.New(netx.Options{Proxy: netx.ProxySetting("http://" + l.Addr().String()), Bind: "127.0.0.4"})
 	_, _ = get(t, tr, "http://upstream.invalid/")
 	select {
 	case h := <-seen:
@@ -364,12 +366,12 @@ func TestBindSourceIP(t *testing.T) {
 }
 
 func TestBindInterfaceLoopback(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != osLinux {
 		t.Skip("interface name of loopback differs")
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
 	defer up.Close()
-	tr, err := New(Options{Proxy: "none", Bind: "lo"})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxyNone, Bind: "lo"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,25 +385,25 @@ func TestBindInterfaceLoopback(t *testing.T) {
 func TestBindMissingInterface(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("request reached the upstream") }))
 	defer up.Close()
-	tr, err := New(Options{Proxy: "none", Bind: "nonexistent-vpn0"})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxyNone, Bind: missingIface})
 	if err != nil {
 		t.Fatalf("a missing interface must not fail the start: %v", err)
 	}
 	_, err = get(t, tr, up.URL)
-	if err == nil || !strings.Contains(err.Error(), "nonexistent-vpn0") {
+	if err == nil || !strings.Contains(err.Error(), missingIface) {
 		t.Fatalf("err = %v", err)
 	}
-	if BindStatus("nonexistent-vpn0") == nil {
+	if netx.BindStatus(missingIface) == nil {
 		t.Error("BindStatus should report the missing interface")
 	}
-	if err := BindStatus("127.0.0.1"); err != nil {
+	if err := netx.BindStatus("127.0.0.1"); err != nil {
 		t.Error(err)
 	}
 }
 
 // The interface is looked up on every dial: a reconnect with a new address works.
 func TestBindInterfaceReresolved(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != osLinux {
 		t.Skip("needs 127.0.0.0/8")
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -412,7 +414,7 @@ func TestBindInterfaceReresolved(t *testing.T) {
 	var mu sync.Mutex
 	state := []netip.Addr{netip.MustParseAddr("127.0.0.5")}
 	var calls int
-	tr, err := newTransport(Options{Proxy: "none", Bind: "wg-test"}, func(string) ([]netip.Addr, error) {
+	tr, err := netx.NewTransport(netx.Options{Proxy: netx.ProxyNone, Bind: "wg-test"}, func(string) ([]netip.Addr, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		calls++
@@ -451,19 +453,19 @@ func TestBindInterfaceReresolved(t *testing.T) {
 
 func TestPickSource(t *testing.T) {
 	v4, v6 := netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::2")
-	if s, ok := pickSource([]netip.Addr{v4, v6}, []netip.Addr{netip.MustParseAddr("2001:db8::1")}); !ok || s != v6 {
+	if s, ok := netx.PickSource([]netip.Addr{v4, v6}, []netip.Addr{netip.MustParseAddr("2001:db8::1")}); !ok || s != v6 {
 		t.Errorf("v6 target: %v %v", s, ok)
 	}
-	if s, ok := pickSource([]netip.Addr{v4, v6}, []netip.Addr{netip.MustParseAddr("1.2.3.4")}); !ok || s != v4 {
+	if s, ok := netx.PickSource([]netip.Addr{v4, v6}, []netip.Addr{netip.MustParseAddr("1.2.3.4")}); !ok || s != v4 {
 		t.Errorf("v4 target: %v %v", s, ok)
 	}
-	if _, ok := pickSource([]netip.Addr{v4}, []netip.Addr{netip.MustParseAddr("2001:db8::1")}); ok {
+	if _, ok := netx.PickSource([]netip.Addr{v4}, []netip.Addr{netip.MustParseAddr("2001:db8::1")}); ok {
 		t.Error("family mismatch accepted")
 	}
 }
 
 func TestDialTimeout(t *testing.T) {
-	tr, err := New(Options{Proxy: "none", DialTimeout: 150 * time.Millisecond})
+	tr, err := netx.New(netx.Options{Proxy: netx.ProxyNone, DialTimeout: 150 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,5 +479,20 @@ func TestDialTimeout(t *testing.T) {
 	}
 	if time.Since(start) > 2500*time.Millisecond {
 		t.Error("dial timeout not applied")
+	}
+}
+
+func TestSchemeValidProxy(t *testing.T) {
+	for s, want := range map[netx.Scheme]bool{
+		netx.SchemeHTTP: true, netx.SchemeHTTPS: true, netx.SchemeSOCKS5: true, netx.SchemeSOCKS5H: true,
+		"": false, "ftp": false, "socks4": false, "HTTP": false,
+	} {
+		if got := s.ValidProxy(); got != want {
+			t.Errorf("Scheme(%q).ValidProxy() = %v, want %v", string(s), got, want)
+		}
+	}
+	u, _ := url.Parse("socks5h://h:1")
+	if netx.SchemeOf(u) != netx.SchemeSOCKS5H {
+		t.Errorf("SchemeOf = %q", netx.SchemeOf(u))
 	}
 }

@@ -15,6 +15,9 @@
 #   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon, written to the new config as
 #                       "status_listen": "127.0.0.1:PORT"; answers the question in advance. Unset: the question is
 #                       asked when the tray icon is chosen and a terminal is present (default 8786)
+#   AILTER_REPLACE_CONFIG  1 = if a config already exists, rename it with a date suffix and write the starter config
+#                       (one entry per AI provider); 0 = never ask, keep it; unset = ask when a terminal is present
+#                       and a background service or the tray icon is being set up (default: keep)
 set -eu
 
 REPO_URL=${AILTER_BASE_URL:-https://github.com/dv-proj/ailter/releases}
@@ -109,7 +112,7 @@ esac
 
 LABEL=io.github.dv-proj.ailter
 CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}
-CONFIG=$CFG_DIR/ailter/config.json
+CONFIG=$CFG_DIR/ailter/config.jsonc
 UNIT=$CFG_DIR/systemd/user/ailter.service
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 DESKTOP=$CFG_DIR/autostart/ailter-tray.desktop
@@ -130,18 +133,36 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
 }
 
-# Creates the starter config (one entry per agent) only if it is missing; an
-# existing one is never touched. The binary writes it, so the content is the
-# same on every OS.
+# Creates the starter config (one entry per provider) when it is missing. An existing one is kept unless
+# REPLACE_CONFIG=1 (decide_replace): then it is renamed with a date suffix first. The binary writes the file,
+# so the content is the same on every OS.
+REPLACE_CONFIG=
 ensure_config() {
-  [ -e "$CONFIG" ] && return 0
+  if [ -e "$CONFIG" ] && [ -z "$REPLACE_CONFIG" ]; then return 0; fi
   mkdir -p "$(dirname "$CONFIG")" "$(dirname "$LOGFILE")" || return 1
-  if [ -n "$STATUS_PORT" ]; then
-    "$DIR/ailter" init -config "$CONFIG" -log "$LOGFILE" -status-port "$STATUS_PORT" || return 1
-  else
-    "$DIR/ailter" init -config "$CONFIG" -log "$LOGFILE" || return 1
-  fi
+  set -- init -config "$CONFIG" -log "$LOGFILE"
+  if [ -n "$STATUS_PORT" ]; then set -- "$@" -status-port "$STATUS_PORT"; fi
+  if [ -n "$REPLACE_CONFIG" ]; then set -- "$@" -replace-config; fi
+  "$DIR/ailter" "$@" || return 1
+  REPLACE_CONFIG= # replaced once, later calls only keep the new file
   chmod 600 "$CONFIG" 2>/dev/null || :
+}
+
+# Sets REPLACE_CONFIG=1 when the user wants an existing config replaced by the starter config.
+decide_replace() {
+  [ -e "$CONFIG" ] || return 0
+  case ${AILTER_REPLACE_CONFIG:-} in
+    1) REPLACE_CONFIG=1; return 0 ;;
+    0) return 0 ;;
+  esac
+  if ( : </dev/tty ) 2>/dev/null; then
+    printf 'A config already exists (%s).\nReplace it with the starter config (one entry per AI provider)? The old file is kept with a date suffix. [y/N] ' "$CONFIG" >/dev/tty
+    ans=
+    read -r ans </dev/tty || ans=
+    case $ans in y | Y | yes | YES | Yes) REPLACE_CONFIG=1 ;; esac
+  else
+    echo "Note: $CONFIG already exists and is kept; to replace it with the starter config rerun with AILTER_REPLACE_CONFIG=1"
+  fi
 }
 
 setup_systemd() {
@@ -333,7 +354,7 @@ choose_status_port() {
 
 # The tray reads the status port from the config: create it when missing, hint when it has no status_listen.
 tray_config() {
-  if [ -e "$CONFIG" ]; then
+  if [ -e "$CONFIG" ] && [ -z "$REPLACE_CONFIG" ]; then
     if ! grep -q '"status_listen"[[:space:]]*:[[:space:]]*"' "$CONFIG" 2>/dev/null; then
       echo "Add \"status_listen\": \"127.0.0.1:${STATUS_PORT:-$DEFAULT_STATUS_PORT}\" to $CONFIG (inside \"_default\" or a config) to enable the tray status."
     fi
@@ -375,6 +396,10 @@ if [ -n "$have_tray" ]; then
     tray_mode=new
     choose_status_port
   fi
+fi
+
+if [ -n "$do_service" ] || [ "$tray_mode" = new ]; then
+  decide_replace
 fi
 
 if [ -n "$do_service" ]; then

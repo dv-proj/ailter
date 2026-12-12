@@ -18,17 +18,19 @@ import (
 	"unicode/utf16"
 
 	"github.com/dv-proj/ailter/internal/config"
-	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/vocab"
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 // Task Scheduler task names used by install, uninstall and status.
 const (
-	taskName     = "ailter"      // runs "ailter serve"
-	trayTaskName = "ailter-tray" // runs ailter-tray.exe, registered when it sits next to ailter.exe
+	taskName     = string(vocab.Ailter) // runs "ailter serve"
+	trayTaskName = string(vocab.Tray)   // runs ailter-tray.exe, registered when it sits next to ailter.exe
 )
 
 // trayExeName is the tray program next to ailter.exe.
-const trayExeName = "ailter-tray.exe"
+const trayExeName = string(vocab.Tray) + ".exe"
 
 // scheduler is the thin layer over schtasks.exe; the real one lives in
 // install_windows.go, tests use a fake.
@@ -74,11 +76,22 @@ type installOpts struct {
 	now         bool
 	trayOnly    bool // register only the tray task
 	statusPort  int  // > 0: write status_listen into a new config, hint for an existing one
+	replaceCfg  bool // rename an existing config (date suffix) and write the starter config
+}
+
+// validStatusPort checks the value of -status-port (0 is "not given") and
+// reports the problem to stderr.
+func validStatusPort(stderr io.Writer, port int) bool {
+	if port < 0 || port > 65535 {
+		failf(stderr, "%s %d: must be 1..65535", vocab.FlagStatusPort.Arg(), port)
+		return false
+	}
+	return true
 }
 
 // defaultPaths returns the default config and log file locations.
 func defaultPaths(getenv func(string) string) (cfg, log string, err error) {
-	cfg = config.DefaultPathFor("windows", getenv, "")
+	cfg = config.DefaultPathFor(platform.GOOSWindows, getenv, "")
 	local := getenv("LOCALAPPDATA")
 	if cfg == "" || local == "" {
 		return "", "", errors.New("APPDATA/LOCALAPPDATA are not set; pass -config and -log")
@@ -91,13 +104,13 @@ func defaultPaths(getenv func(string) string) (cfg, log string, err error) {
 // rejected earlier. -hide-console closes the console window the task would
 // otherwise leave open.
 func taskArguments(cfg string) string {
-	return fmt.Sprintf(`serve -config "%s" -hide-console`, cfg)
+	return fmt.Sprintf(`%s %s "%s" %s`, vocab.CmdServe, vocab.FlagConfig.Arg(), cfg, vocab.FlagHideConsole.Arg())
 }
 
 // trayTaskArguments builds the arguments of the tray task action: monitor
 // only, the tray never starts the proxy (the "ailter" task does).
 func trayTaskArguments(cfg string) string {
-	return fmt.Sprintf(`-config "%s"`, cfg)
+	return fmt.Sprintf(`%s "%s"`, vocab.FlagConfig.Arg(), cfg)
 }
 
 // trayExePath is where the tray program is expected for a given ailter.exe.
@@ -226,12 +239,12 @@ func parseTaskStatus(out string) string {
 func healthURL(listen string) string {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return "http://" + listen + proxy.HealthPath
+		return "http://" + listen + wire.HealthPath
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return "http://" + net.JoinHostPort(host, port) + proxy.HealthPath
+	return "http://" + net.JoinHostPort(host, port) + wire.HealthPath
 }
 
 func checkHealth(url string) string {
@@ -260,44 +273,44 @@ func yesNo(b bool) string {
 }
 
 // runTask handles install, uninstall and status.
-func runTask(cmd string, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runTask(cmd vocab.Command, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	s := newScheduler(taskName)
 	if s == nil {
-		fmt.Fprintf(stderr, "ailter: %s is only supported on Windows\n", cmd)
+		failf(stderr, "%s is only supported on Windows", cmd)
 		return exitRuntime
 	}
 	return runTaskSet(taskSet{main: s, tray: newScheduler(trayTaskName)}, cmd, args, stdout, stderr, getenv)
 }
 
 // runTaskWith runs cmd on the proxy task alone (no tray support).
-func runTaskWith(s scheduler, cmd string, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runTaskWith(s scheduler, cmd vocab.Command, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	return runTaskSet(taskSet{main: s}, cmd, args, stdout, stderr, getenv)
 }
 
-func runTaskSet(ts taskSet, cmd string, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+func runTaskSet(ts taskSet, cmd vocab.Command, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet(string(cmd), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o installOpts
-	if cmd != "uninstall" {
-		fs.StringVar(&o.config, "config", "", `path to the JSON config (default %APPDATA%\ailter\config.json)`)
+	if cmd != vocab.CmdUninstall {
+		fs.StringVar(&o.config, string(vocab.FlagConfig), "", `path to the JSON config (default %APPDATA%\ailter\config.jsonc)`)
 	}
-	if cmd == "install" {
-		fs.StringVar(&o.log, "log", "", `log file (default %LOCALAPPDATA%\ailter\ailter.log)`)
-		fs.BoolVar(&o.now, "now", false, "start the task(s) right after installing")
-		fs.BoolVar(&o.trayOnly, "tray-only", false, "register only the tray task (needs "+trayExeName+" next to ailter.exe)")
-		fs.IntVar(&o.statusPort, "status-port", 0, "switch the status port on: write status_listen 127.0.0.1:PORT into a new config (an existing config is never edited)")
+	if cmd == vocab.CmdInstall {
+		fs.StringVar(&o.log, string(vocab.FlagLog), "", `log file (default %LOCALAPPDATA%\ailter\ailter.log)`)
+		fs.BoolVar(&o.now, string(vocab.FlagNow), false, "start the task(s) right after installing")
+		fs.BoolVar(&o.trayOnly, string(vocab.FlagTrayOnly), false, "register only the tray task (needs "+trayExeName+" next to ailter.exe)")
+		fs.IntVar(&o.statusPort, string(vocab.FlagStatusPort), 0, "switch the status port on: write status_listen 127.0.0.1:PORT into a new config (an existing config is never edited)")
+		fs.BoolVar(&o.replaceCfg, string(vocab.FlagReplaceConfig), false, "if the config exists, rename it with a date suffix and write the starter config")
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitConfig
 	}
-	if o.statusPort < 0 || o.statusPort > 65535 {
-		fmt.Fprintf(stderr, "ailter: -status-port %d: must be 1..65535\n", o.statusPort)
+	if !validStatusPort(stderr, o.statusPort) {
 		return exitConfig
 	}
-	switch cmd {
-	case "install":
+	if cmd == vocab.CmdInstall {
 		return doInstall(ts, o, stdout, stderr, getenv)
-	case "uninstall":
+	}
+	if cmd == vocab.CmdUninstall {
 		return doUninstall(ts, stdout, stderr)
 	}
 	return doStatus(ts, o, stdout, stderr, getenv)
@@ -307,7 +320,7 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 	dc, dl, err := defaultPaths(getenv)
 	if o.config == "" || o.log == "" {
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitConfig
 		}
 	}
@@ -319,7 +332,7 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 	}
 	exe, err := ts.executable()
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitRuntime
 	}
 	trayExe := ""
@@ -329,42 +342,42 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 		}
 	}
 	if o.trayOnly && trayExe == "" {
-		fmt.Fprintf(stderr, "ailter: -tray-only needs %s next to %s\n", trayExeName, exe)
+		failf(stderr, "%s needs %s next to %s", vocab.FlagTrayOnly.Arg(), trayExeName, exe)
 		return exitRuntime
 	}
 	for _, p := range []string{exe, trayExe, o.config, o.log} {
 		if err := checkPath(p); err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitConfig
 		}
 	}
 	if o.config, err = filepath.Abs(o.config); err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	if o.log, err = filepath.Abs(o.log); err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	u, err := user.Current()
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitRuntime
 	}
-	if o.trayOnly && o.statusPort > 0 {
-		if _, err := ensureFiles(o.config, o.log, o.statusPort, stdout); err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+	if o.trayOnly && (o.statusPort > 0 || o.replaceCfg) {
+		if _, err := ensureFiles(o.config, o.log, o.statusPort, o.replaceCfg, stdout); err != nil {
+			fail(stderr, err)
 			return exitRuntime
 		}
 	}
 	if !o.trayOnly {
-		hint, err := ensureFiles(o.config, o.log, o.statusPort, stdout)
+		hint, err := ensureFiles(o.config, o.log, o.statusPort, o.replaceCfg, stdout)
 		if err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitRuntime
 		}
 		if err := ts.main.Create(encodeUTF16LE(buildTaskXML(u.Username, exe, o.config))); err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitRuntime
 		}
 		fmt.Fprintf(stdout, "installed task %q (starts at logon)\n  config: %s\n", taskName, o.config)
@@ -376,7 +389,7 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 	}
 	if trayExe != "" {
 		if err := ts.tray.Create(encodeUTF16LE(buildTrayTaskXML(u.Username, trayExe, o.config))); err != nil {
-			fmt.Fprintln(stderr, "ailter:", err)
+			fail(stderr, err)
 			return exitRuntime
 		}
 		fmt.Fprintf(stdout, "installed task %q (tray icon, starts at logon)\n", trayTaskName)
@@ -384,14 +397,14 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 	if o.now {
 		if !o.trayOnly {
 			if err := ts.main.Run(); err != nil {
-				fmt.Fprintln(stderr, "ailter:", err)
+				fail(stderr, err)
 				return exitRuntime
 			}
 			fmt.Fprintln(stdout, "started")
 		}
 		if trayExe != "" {
 			if err := ts.tray.Run(); err != nil {
-				fmt.Fprintln(stderr, "ailter:", err)
+				fail(stderr, err)
 				return exitRuntime
 			}
 			fmt.Fprintln(stdout, "started tray")
@@ -405,13 +418,20 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 // statusPort > 0, one entry per agent). For an existing config it reports
 // (hint) that log.path is not set and prints the status_listen line to add
 // when the status port is off; the config is never modified.
-func ensureFiles(cfg, logPath string, statusPort int, stdout io.Writer) (hint bool, err error) {
+func ensureFiles(cfg, logPath string, statusPort int, replace bool, stdout io.Writer) (hint bool, err error) {
 	for _, p := range []string{cfg, logPath} {
 		if p == "" {
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return false, err
+		}
+	}
+	if replace {
+		if old, err := backupConfig(cfg); err != nil {
+			return false, err
+		} else if old != "" {
+			fmt.Fprintf(stdout, "renamed %s to %s\n", cfg, old)
 		}
 	}
 	f, err := os.OpenFile(cfg, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -443,6 +463,34 @@ func ensureFiles(cfg, logPath string, statusPort int, stdout io.Writer) (hint bo
 	return false, werr
 }
 
+// nowFunc is the clock of backupConfig (replaced in tests).
+var nowFunc = time.Now
+
+// backupConfig renames an existing config so that the date and time come before
+// the extension (config.jsonc becomes config.20060102-150405.jsonc, plus -N when
+// that name is taken) and returns the new path; "" when there was no file.
+func backupConfig(cfg string) (string, error) {
+	if _, err := os.Stat(cfg); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	ext := filepath.Ext(cfg)
+	base := strings.TrimSuffix(cfg, ext) + "." + nowFunc().Format("20060102-150405")
+	dst := base + ext
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		dst = fmt.Sprintf("%s-%d%s", base, i, ext)
+	}
+	if err := os.Rename(cfg, dst); err != nil {
+		return "", fmt.Errorf("cannot rename the config: %v", err)
+	}
+	return dst, nil
+}
+
 // doUninstall removes the tray task first (stopping its process), then the proxy task.
 func doUninstall(ts taskSet, stdout, stderr io.Writer) int {
 	code := exitOK
@@ -450,7 +498,7 @@ func doUninstall(ts taskSet, stdout, stderr io.Writer) int {
 		if _, err := ts.tray.Query(); err == nil {
 			_ = ts.tray.End() // not running is fine
 			if err := ts.tray.Delete(); err != nil {
-				fmt.Fprintln(stderr, "ailter:", err)
+				fail(stderr, err)
 				code = exitRuntime
 			} else {
 				fmt.Fprintf(stdout, "removed task %q\n", trayTaskName)
@@ -463,7 +511,7 @@ func doUninstall(ts taskSet, stdout, stderr io.Writer) int {
 	}
 	_ = ts.main.End() // not running is fine
 	if err := ts.main.Delete(); err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitRuntime
 	}
 	fmt.Fprintf(stdout, "removed task %q\n", taskName)
@@ -481,7 +529,7 @@ func doStatus(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(s
 	}
 	cfgs, err := config.LoadAll(config.Overrides{Config: o.config}, getenv)
 	if err != nil {
-		fmt.Fprintln(stderr, "ailter:", err)
+		fail(stderr, err)
 		return exitConfig
 	}
 	out, qerr := ts.main.Query()

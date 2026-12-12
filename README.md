@@ -59,13 +59,15 @@ Check it: `ailter version`.
 ## Quick start
 
 ```bash
-ailter -upstream https://api.anthropic.com
+ailter -name anthropic
 ```
+
+This runs the starter config (one entry per provider, created by the installers or `ailter init`) and selects the `anthropic` entry. Flags such as `-upstream` and `-listen` apply to every config that is started, so combine them with `-name` or with a separate `-config` file. Without a per-user config, `ailter -upstream https://api.anthropic.com` starts a single proxy on `127.0.0.1:8787`.
 
 Then point the agent at the proxy instead of the provider:
 
 ```bash
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 ```
 
 For other agents and providers (Codex CLI, Aider, Z.ai, OpenCode, Cline) see [Connect agents](docs/MANUAL.md#connect-agents). To run it in the background see [Run in the background](docs/MANUAL.md#run-in-the-background).
@@ -76,7 +78,7 @@ Not sure what it will hide? Try it on a file first, nothing is sent anywhere:
 ailter scan -show notes.md
 ```
 
-Or watch real traffic without changing it: `AILTER_MODE=dry_run ailter -upstream ...`, then read the log.
+Or watch real traffic without changing it: `AILTER_MODE=dry_run ailter -name anthropic`, then read the log.
 
 After you enable `status_listen` (for example `"status_listen": "127.0.0.1:8786"`), check that it runs and what it did so far:
 
@@ -94,7 +96,7 @@ No config is needed to start. A config file is a JSON object of named configs, a
 {"default": {"upstream": "https://api.z.ai", "modules": {"token": "block"}}}
 ```
 
-Settings come from, in order of priority: flags, environment, the config file, built-in defaults. The file is `-config`, then `AILTER_CONFIG`, then the per-user file (`%APPDATA%\ailter\config.json` on Windows, `~/.config/ailter/config.json` elsewhere). Run ailter from a config file to get the status port and the tray icon; one ailter per user is enough, put several upstreams in the same file.
+Settings come from, in order of priority: flags, environment, the config file, built-in defaults. The file is `-config`, then `AILTER_CONFIG`, then the per-user file (`%APPDATA%\ailter\config.jsonc` on Windows, `~/.config/ailter/config.jsonc` elsewhere). Run ailter from a config file to get the status port and the tray icon; one ailter per user is enough, put several upstreams in the same file.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -105,7 +107,7 @@ Settings come from, in order of priority: flags, environment, the config file, b
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
 | `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (the status port, off by default) |
 
-Each detector can be set to `redact`, `block` (reject the request with 403) or `off`. Validate a file with `ailter serve -check -config file.json`, and see where every value comes from with `-explain`.
+Each detector can be set to `redact`, `block` (reject the request with 403) or `off`. Validate a file with `ailter serve -check -config file.jsonc`, and see where every value comes from with `-explain`.
 
 Everything else (examples, the entity table, custom names and hosts, several configs in one file, proxy and VPN, logs and audit, limits) starts at [Configuration in the manual](docs/MANUAL.md#configuration).
 
@@ -116,7 +118,7 @@ Everything else (examples, the entity table, custom names and hosts, several con
 
 ## Updating
 
-Run the same install command again. A background service or logon task is kept and restarted with the new binary. There is no hot reload, so restart a manually started instance after a config change. Other install methods: [Updating](docs/MANUAL.md#updating).
+Run the same install command again. A background service or logon task is kept and restarted with the new binary. Restart a manually started instance after an update; a config change can be applied with `ailter reload`. Other install methods: [Updating](docs/MANUAL.md#updating).
 
 ## Uninstall
 
@@ -128,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninsta
 
 ## Development
 
-Go 1.24, [Task](https://taskfile.dev) for common commands (`task --list`), tests with `-race`, `golangci-lint`, Windows tests from WSL, and releases by tag. A new entity is one Go file plus a catalogue entry. Details: [Development](docs/MANUAL.md#development).
+Go 1.27, [Task](https://taskfile.dev) for common commands (`task --list`), tests with `-race`, `golangci-lint`, Windows tests from WSL, and releases by tag. A new entity is one Go file plus a catalogue entry. Details: [Development](docs/MANUAL.md#development).
 
 ## License
 

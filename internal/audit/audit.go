@@ -11,7 +11,22 @@ import (
 	"time"
 
 	"github.com/dv-proj/ailter/internal/logfile"
+	"github.com/dv-proj/ailter/internal/mode"
 )
+
+// Outcome is what happened to a request.
+type Outcome string
+
+// The request outcomes (audit and log values).
+const (
+	OutcomeForwarded Outcome = "forwarded" // sent upstream, redacted when there were findings
+	OutcomeBlocked   Outcome = "blocked"   // rejected with a block response
+	OutcomeDryRun    Outcome = "dry_run"   // sent upstream unchanged (dry_run mode)
+	OutcomeError     Outcome = "error"     // rejected because the scan failed
+)
+
+// String returns the audit text of the outcome.
+func (o Outcome) String() string { return string(o) }
 
 // Item is one finding (only with detail).
 type Item struct {
@@ -27,8 +42,8 @@ type Record struct {
 	Req      string         `json:"req"`
 	Method   string         `json:"method"`
 	Path     string         `json:"path"`
-	Mode     string         `json:"mode"`
-	Outcome  string         `json:"outcome"`
+	Mode     mode.Mode      `json:"mode"`
+	Outcome  Outcome        `json:"outcome"`
 	Bytes    int            `json:"bytes"`
 	ScanMS   int64          `json:"scan_ms"`
 	Findings map[string]int `json:"findings"`

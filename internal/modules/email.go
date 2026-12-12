@@ -13,7 +13,7 @@ type emailModule struct{}
 
 func buildEmail(any) (filter.Module, error) { return emailModule{}, nil }
 
-func (emailModule) Name() string { return "email" }
+func (emailModule) Name() string { return string(Email) }
 
 func (emailModule) MayMatch(t string) bool { return strings.IndexByte(t, '@') >= 0 }
 
@@ -58,7 +58,7 @@ func (emailModule) Find(text string) []filter.Match {
 // isRemoteUser reports "user@host" of a URL (scheme://user@host/...) or of the
 // scp-style git address (git@host:org/repo.git): not an e-mail address.
 func isRemoteUser(text string, s, e int) bool {
-	if s >= 3 && text[s-3:s] == "://" {
+	if s >= len(schemeSep) && text[s-len(schemeSep):s] == schemeSep {
 		return true
 	}
 	if e+1 < len(text) && text[e] == ':' {

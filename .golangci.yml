@@ -1,6 +1,27 @@
 version: "2"
 linters:
+  enable:
+    - exhaustive
+    - goconst
+    - nilerr
+    - predeclared
+    - sloglint
+    - unconvert
+    - unparam
+    - usestdlibvars
   settings:
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+      ignore-calls: false # flag names, prefixes and keys are mostly call arguments
+      numbers: true
+      ignore-string-values:
+        - "^(?:true|false)$"
+    sloglint:
+      # Keys are constants (internal/vocab/logkeys.go) in snake_case; no mixing
+      # of key-value pairs and slog.Attr in one call (the default).
+      no-raw-keys: true
+      key-naming-case: snake
     errcheck:
       # Ошибки этих вызовов не обрабатываются осознанно: закрытие/сброс и запись в
       # лог, stderr или ответ клиента, где восстановить состояние всё равно нельзя.
@@ -19,3 +40,12 @@ linters:
         - (*mime/multipart.Writer).Close
         - (io.Writer).Write
         - (*github.com/dv-proj/ailter/internal/audit.Writer).Close
+formatters:
+  enable:
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/dv-proj/ailter)

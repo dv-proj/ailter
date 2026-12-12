@@ -4,6 +4,8 @@ import (
 	"context"
 	"reflect"
 	"time"
+
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 // DefaultInterval is the polling period.
@@ -11,7 +13,7 @@ const DefaultInterval = 5 * time.Second
 
 // Fetcher gets the proxy status; *Client implements it.
 type Fetcher interface {
-	Fetch(ctx context.Context) (*Status, error)
+	Fetch(ctx context.Context) (*wire.Status, error)
 }
 
 // Poller polls the proxy and reports state changes.

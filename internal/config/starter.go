@@ -7,7 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/dv-proj/ailter/internal/modules"
+	"github.com/dv-proj/ailter/internal/netx"
 )
 
 // Provider is one entry of starter_providers.json. Only Name and Upstream go
@@ -51,7 +56,7 @@ func parseProviders(data []byte) ([]Provider, error) {
 		}
 		seen[p.Name] = true
 		u, err := url.Parse(p.Upstream)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || (u.Path != "" && u.Path != "/") {
+		if err != nil || u.Host == "" || (netx.SchemeOf(u) != netx.SchemeHTTP && netx.SchemeOf(u) != netx.SchemeHTTPS) || (u.Path != "" && u.Path != "/") {
 			return nil, fmt.Errorf("starter_providers.json: %s: upstream %q must be an http(s) host without a path", p.Name, p.Upstream)
 		}
 		for k, v := range p.Paths {
@@ -87,25 +92,107 @@ func StarterPorts(statusPort int) []int {
 	return ports
 }
 
-// StarterJSON is the content of a new config: shared settings in "_default"
-// (log path when logPath is set, the status port when statusPort > 0) and one
-// named config per StarterProviders entry.
+// StarterJSON is the content of a new config file (JSON with comments): the
+// settings shared by every config in "_default" (log path when logPath is set,
+// the status port when statusPort > 0, mode, and commented-out examples of
+// allow, exclude, modules, custom and other fields) and one named config per
+// StarterProviders entry. To switch an example on, remove the "// " in front
+// of its lines.
 func StarterJSON(logPath string, statusPort int) []byte {
-	shared := map[string]any{}
+	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
+	var b strings.Builder
+	b.WriteString(starterHeader)
+	b.WriteString("  \"_default\": {\n")
 	if logPath != "" {
-		shared["log"] = map[string]any{"path": logPath}
+		fmt.Fprintf(&b, "    \"log\": {\"path\": %s},\n", q(logPath))
 	}
 	if statusPort > 0 {
-		shared["status_listen"] = fmt.Sprintf("127.0.0.1:%d", statusPort)
+		fmt.Fprintf(&b, "    \"status_listen\": %s,\n", q(fmt.Sprintf("127.0.0.1:%d", statusPort)))
 	}
-	doc := map[string]any{}
-	if len(shared) > 0 {
-		doc["_default"] = shared
+	audit := "audit.jsonl"
+	if logPath != "" {
+		audit = filepath.Join(filepath.Dir(logPath), "audit.jsonl")
 	}
+	ex := strings.NewReplacer("{AUDIT}", q(audit), "{EXCLUDE}", starterExclude(), "{MODULES}", starterModules())
+	b.WriteString(ex.Replace(starterExamples))
+	b.WriteString("    \"mode\": \"enforce\"\n  }")
 	for i, p := range StarterPorts(statusPort) {
 		a := StarterProviders[i]
-		doc[a.Name] = map[string]any{"listen": fmt.Sprintf("127.0.0.1:%d", p), "upstream": a.Upstream}
+		b.WriteString(",\n")
+		if a.Clients != "" {
+			fmt.Fprintf(&b, "  // Clients: %s\n", a.Clients)
+		}
+		fmt.Fprintf(&b, "  %s: {\"listen\": %s, \"upstream\": %s}", q(a.Name), q(fmt.Sprintf("127.0.0.1:%d", p)), q(a.Upstream))
 	}
-	b, _ := json.MarshalIndent(doc, "", "  ")
-	return append(b, '\n')
+	b.WriteString("\n}\n")
+	return []byte(b.String())
+}
+
+// The explanatory comment lines start with a letter; the example lines start
+// with a quote, a bracket or two spaces after "// " (a test switches them all
+// on and loads the result).
+const starterHeader = `{
+  // ailter config. Comments (// and /* */) are allowed, trailing commas are not.
+  // Every top-level key except "_default" is a named config: one proxy with its own port
+  // and upstream. "_default" holds the values shared by all of them.
+  // Full reference: docs/MANUAL.md (Configuration). Changes need a restart.
+`
+
+const starterExamples = `    // Switch an example on by removing the "// " in front of its lines.
+    // Texts that are never redacted: an exact text, or "re:" plus a regular expression.
+    // "allow": ["support@mycompany.com", "re:^\\+7 ?800"],
+{EXCLUDE}{MODULES}    // Your own words and patterns.
+    // "custom": [
+    //   {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
+    //   {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
+    // ],
+    // A JSONL file that lists what was redacted (it does not contain the values).
+    // "audit": {"path": {AUDIT}, "detail": true},
+    // Largest request body that is scanned, in MiB.
+    // "max_body_mb": 8,
+    // Send traffic to the upstream through a proxy: "env", an http(s):// or socks5h:// URL.
+    // "network": {"proxy": "env"},
+    // Mode: "enforce" redacts; "dry_run" only logs what would be redacted.
+`
+
+// starterExclude is the commented "exclude" example: every built-in exclusion.
+func starterExclude() string {
+	names := make([]string, 0, len(modules.ExclusionNames()))
+	for _, n := range modules.ExclusionNames() {
+		names = append(names, strconv.Quote(string(n)))
+	}
+	return "    // Exclusions: texts of these kinds are never redacted (names are in docs/MANUAL.md, \"Entities\").\n" +
+		"    // uuid and hex_hash are on by default; setting \"exclude\" replaces that list.\n" +
+		"    // \"exclude\": [" + strings.Join(names, ", ") + "],\n"
+}
+
+// starterModules is the commented "modules" example, built from the module
+// catalogue: one line per entity with its default action and params (or the
+// module's ExampleParams), so a new module shows up on its own.
+func starterModules() string {
+	var b strings.Builder
+	b.WriteString("    // Per entity: \"off\", \"redact\", \"block\", or an object with params. Below is every entity\n")
+	b.WriteString("    // with its default action and params; to turn one off use the short form, e.g. \"ip\": \"off\".\n")
+	b.WriteString("    // \"modules\": {\n")
+	cat := modules.Catalogue()
+	for i, s := range cat {
+		fmt.Fprintf(&b, "    //   // %s\n", s.Doc)
+		fmt.Fprintf(&b, "    //   %q: {\"action\": %q", s.Name, string(s.Action))
+		params := s.Params
+		if s.ExampleParams != nil {
+			params = s.ExampleParams
+		}
+		if params != nil {
+			if j, err := json.Marshal(params()); err == nil {
+				fmt.Fprintf(&b, ", \"params\": %s", j)
+			}
+		}
+		b.WriteString("}")
+		if i < len(cat)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("    // },\n")
+	return b.String()
 }

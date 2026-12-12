@@ -9,23 +9,23 @@ import (
 
 func TestRestoreJSON(t *testing.T) {
 	s := engine(t, "").NewSession()
-	s.Redact("mail ivan@example.com")
+	s.Redact(mailBodyIvan)
 	rs := s.NewRestorer()
 	got := string(rs.RestoreJSON([]byte(`{"content":[{"type":"text","text":"write to [EMAIL_1], not [EMAIL_9], [email_1], EMAIL_1"}]}`)))
 	want := `{"content":[{"type":"text","text":"write to ivan@example.com, not [EMAIL_9], [email_1], EMAIL_1"}]}`
 	if got != want {
-		t.Errorf("got %s", got)
+		t.Errorf(fmtGotS, got)
 	}
 }
 
 func TestRestoreKeysAndOpaque(t *testing.T) {
 	s := engine(t, "").NewSession()
-	s.Redact("mail ivan@example.com")
+	s.Redact(mailBodyIvan)
 	rs := s.NewRestorer()
 	got := string(rs.RestoreJSON([]byte(`{"[EMAIL_1]":"x","thinking":"about [EMAIL_1]","signature":"[EMAIL_1]","text":"[EMAIL_1]"}`)))
 	want := `{"ivan@example.com":"x","thinking":"about [EMAIL_1]","signature":"[EMAIL_1]","text":"ivan@example.com"}`
 	if got != want {
-		t.Errorf("got %s", got)
+		t.Errorf(fmtGotS, got)
 	}
 }
 
@@ -36,7 +36,7 @@ func TestRestoreInnerJSONEscaping(t *testing.T) {
 	got := string(rs.RestoreJSON([]byte(`{"partial_json":"{\"p\":\"[TOKEN_1]\"}"}`)))
 	// inner JSON string must stay valid after substitution
 	if !strings.Contains(got, `\"p\":\"ab\\\\cdefghij\"`) {
-		t.Errorf("got %s", got)
+		t.Errorf(fmtGotS, got)
 	}
 }
 
@@ -48,26 +48,26 @@ const stop = "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",
 
 func TestRestoreStreamSplit(t *testing.T) {
 	s := engine(t, "").NewSession()
-	s.Redact("ivan@example.com")
+	s.Redact(mailIvan)
 	rs := s.NewRestorer()
-	in := delta("text_delta", "text", "to [EMA") + delta("text_delta", "text", "IL_1] ok [") + stop
+	in := delta(evTextDelta, keyText, "to [EMA") + delta(evTextDelta, keyText, "IL_1] ok [") + stop
 	var out bytes.Buffer
 	if err := rs.Stream(strings.NewReader(in), &out); err != nil {
 		t.Fatal(err)
 	}
-	want := delta("text_delta", "text", "to ") + delta("text_delta", "text", "ivan@example.com ok ") +
-		delta("text_delta", "text", "[") + stop
+	want := delta(evTextDelta, keyText, "to ") + delta(evTextDelta, keyText, "ivan@example.com ok ") +
+		delta(evTextDelta, keyText, "[") + stop
 	if out.String() != want {
-		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+		t.Errorf(fmtGotWantNL, out.String(), want)
 	}
 }
 
 // Acceptance 33: a placeholder split over 3 deltas; thinking is not restored.
 func TestRestoreThreeDeltasAndThinking(t *testing.T) {
 	s := engine(t, "").NewSession()
-	s.Redact("ivan@example.com")
+	s.Redact(mailIvan)
 	rs := s.NewRestorer()
-	in := delta("text_delta", "text", "a [EM") + delta("text_delta", "text", "AIL") + delta("text_delta", "text", "_1] b") + stop +
+	in := delta(evTextDelta, keyText, "a [EM") + delta(evTextDelta, keyText, partAIL) + delta(evTextDelta, keyText, "_1] b") + stop +
 		delta("thinking_delta", "thinking", "see [EMAIL_1]") + delta("signature_delta", "signature", "[EMAIL_1]") + stop
 	var out bytes.Buffer
 	if err := rs.Stream(strings.NewReader(in), &out); err != nil {
@@ -90,23 +90,23 @@ func TestRestoreOnlyIssued(t *testing.T) {
 	}
 	got := string(s.NewRestorer().RestoreJSON([]byte(`{"text":"[PHONE_1] [PHONE_2]"}`)))
 	if got != `{"text":"[PHONE_1] +7 916 123-45-67"}` {
-		t.Errorf("got %s", got)
+		t.Errorf(fmtGotS, got)
 	}
 }
 
 func TestCustomPlaceholderStream(t *testing.T) {
 	s := engine(t, `{"placeholder":"<<{LABEL}-{N}>>"}`).NewSession()
-	if got := s.Redact("mail ivan@example.com"); got != "mail <<EMAIL-1>>" {
+	if got := s.Redact(mailBodyIvan); got != "mail <<EMAIL-1>>" {
 		t.Fatal(got)
 	}
 	rs := s.NewRestorer()
-	in := delta("text_delta", "text", "to <<EMA") + delta("text_delta", "text", "IL-") + delta("text_delta", "text", "1>> and <") + stop
+	in := delta(evTextDelta, keyText, "to <<EMA") + delta(evTextDelta, keyText, "IL-") + delta(evTextDelta, keyText, "1>> and <") + stop
 	var out bytes.Buffer
 	if err := rs.Stream(strings.NewReader(in), &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, `ivan@example.com and `) || strings.Contains(got, "<<EMAIL") {
-		t.Errorf("got:\n%s", got)
+		t.Errorf(fmtGotNL, got)
 	}
 }
 
@@ -115,27 +115,27 @@ func TestHeldSuffixIsBounded(t *testing.T) {
 	s.Redact("a@b.com")
 	rs := s.NewRestorer()
 	// "[" far from the end must not be held back
-	in := delta("text_delta", "text", "[ and a long text that follows the bracket here")
+	in := delta(evTextDelta, keyText, "[ and a long text that follows the bracket here")
 	var out bytes.Buffer
 	if err := rs.Stream(strings.NewReader(in), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != in {
-		t.Errorf("got %q", out.String())
+		t.Errorf(fmtGotQ, out.String())
 	}
 }
 
 func TestRestoreStreamRepeatedFirstByte(t *testing.T) {
 	s := engine(t, `{"placeholder":"<<{LABEL}-{N}>>"}`).NewSession()
-	s.Redact("ivan@example.com")
+	s.Redact(mailIvan)
 	rs := s.NewRestorer()
-	in := delta("text_delta", "text", "to <<") + delta("text_delta", "text", "EMAIL-1>> x") + stop
+	in := delta(evTextDelta, keyText, "to <<") + delta(evTextDelta, keyText, "EMAIL-1>> x") + stop
 	var out bytes.Buffer
 	if err := rs.Stream(strings.NewReader(in), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "ivan@example.com x") || strings.Contains(out.String(), "<<") {
-		t.Errorf("got:\n%s", out.String())
+		t.Errorf(fmtGotNL, out.String())
 	}
 }
 
@@ -150,7 +150,7 @@ func TestSecretKeyCoversPartlyMatchedValue(t *testing.T) {
 func TestRescanKeepsPriorityOrder(t *testing.T) {
 	got := engine(t, "").NewSession().Redact("sk-ant-abcdefghij1234567890-----BEGIN PRIVATE KEY-----")
 	if got != "[TOKEN_1][PRIVATE_KEY_1]" {
-		t.Errorf("got %q", got)
+		t.Errorf(fmtGotQ, got)
 	}
 }
 
@@ -173,7 +173,7 @@ func respEvent(typ, key, frag string) string {
 }
 
 // Review 2, item 2: the Responses API (Codex CLI) streams text and tool-call
-// arguments in the string "delta".
+// arguments in the string keyDelta.
 func TestRestoreResponsesAPIDelta(t *testing.T) {
 	const text, args = "response.output_text.delta", "response.function_call_arguments.delta"
 	done := "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"
@@ -183,25 +183,25 @@ func TestRestoreResponsesAPIDelta(t *testing.T) {
 		want  []string
 		avoid []string
 	}{
-		{"text, 2 events", respEvent(text, "delta", "to [EMA") + respEvent(text, "delta", "IL_1] ok") + done,
-			[]string{respEvent(text, "delta", "to ") + respEvent(text, "delta", "ivan@example.com ok") + done}, nil},
-		{"text, 3 events", respEvent(text, "delta", "a [EM") + respEvent(text, "delta", "AIL") + respEvent(text, "delta", "_1] b") + done,
-			[]string{respEvent(text, "delta", "ivan@example.com b")}, []string{"[EM", "AIL"}},
-		{"arguments, 2 events", respEvent(args, "delta", `{"to":"[EMA`) + respEvent(args, "delta", `IL_1]","p":"[TOK`) +
-			respEvent(args, "delta", `EN_1]"}`) + done,
+		{"text, 2 events", respEvent(text, keyDelta, "to [EMA") + respEvent(text, keyDelta, "IL_1] ok") + done,
+			[]string{respEvent(text, keyDelta, "to ") + respEvent(text, keyDelta, "ivan@example.com ok") + done}, nil},
+		{"text, 3 events", respEvent(text, keyDelta, "a [EM") + respEvent(text, keyDelta, partAIL) + respEvent(text, keyDelta, "_1] b") + done,
+			[]string{respEvent(text, keyDelta, "ivan@example.com b")}, []string{"[EM", partAIL}},
+		{"arguments, 2 events", respEvent(args, keyDelta, `{"to":"[EMA`) + respEvent(args, keyDelta, `IL_1]","p":"[TOK`) +
+			respEvent(args, keyDelta, `EN_1]"}`) + done,
 			[]string{`"delta":"ivan@example.com\",\"p\":\""`,
 				`"delta":"ab\\\\cdefghij\"}"`}, []string{"[EMA", "[TOK"}},
-		{"held text flushed before done", respEvent(text, "delta", "x [") +
-			respEvent("response.output_text.done", "text", "x [") + done,
-			[]string{respEvent(text, "delta", "x ") + respEvent(text, "delta", "[") +
-				respEvent("response.output_text.done", "text", "x [")}, nil},
-		{"done events restored whole", respEvent("response.output_text.done", "text", "to [EMAIL_1]") +
+		{"held text flushed before done", respEvent(text, keyDelta, textBracket) +
+			respEvent(evOutputTextDone, keyText, textBracket) + done,
+			[]string{respEvent(text, keyDelta, "x ") + respEvent(text, keyDelta, "[") +
+				respEvent(evOutputTextDone, keyText, textBracket)}, nil},
+		{"done events restored whole", respEvent(evOutputTextDone, keyText, "to [EMAIL_1]") +
 			respEvent("response.function_call_arguments.done", "arguments", `{"p":"[TOKEN_1]"}`),
 			[]string{`"text":"to ivan@example.com"`, `"arguments":"{\"p\":\"ab\\\\cdefghij\"}"`}, nil},
-		{"other events unaffected", respEvent("response.output_item.added", "delta", "[EMAIL_1] [") +
-			respEvent("response.refusal.delta", "delta", "no [EMAIL_1]"),
-			[]string{respEvent("response.output_item.added", "delta", "ivan@example.com [") +
-				respEvent("response.refusal.delta", "delta", "no ivan@example.com")}, nil},
+		{"other events unaffected", respEvent("response.output_item.added", keyDelta, "[EMAIL_1] [") +
+			respEvent("response.refusal.delta", keyDelta, "no [EMAIL_1]"),
+			[]string{respEvent("response.output_item.added", keyDelta, "ivan@example.com [") +
+				respEvent("response.refusal.delta", keyDelta, "no ivan@example.com")}, nil},
 	} {
 		s := engine(t, "").NewSession()
 		s.Redact(`ivan@example.com password = ab\cdefghij`)
@@ -223,10 +223,10 @@ func TestRestoreResponsesAPIDelta(t *testing.T) {
 	}
 }
 
-// Chat Completions keeps its object "delta": the strings inside are carried by their own keys.
+// Chat Completions keeps its object keyDelta: the strings inside are carried by their own keys.
 func TestRestoreChatCompletionsDelta(t *testing.T) {
 	s := engine(t, "").NewSession()
-	s.Redact("ivan@example.com")
+	s.Redact(mailIvan)
 	in := "data: {\"choices\":[{\"delta\":{\"content\":\"to [EMA\"}}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"content\":\"IL_1] ok\"}}]}\n\ndata: [DONE]\n\n"
 	var out bytes.Buffer
@@ -234,6 +234,6 @@ func TestRestoreChatCompletionsDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, `"content":"ivan@example.com ok"`) || strings.Contains(got, "[EMA") {
-		t.Errorf("got:\n%s", got)
+		t.Errorf(fmtGotNL, got)
 	}
 }

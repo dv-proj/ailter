@@ -37,7 +37,22 @@ const (
 	ActionRedact Action = "redact" // replace with a placeholder
 	ActionBlock  Action = "block"  // reject the whole request
 	ActionPass   Action = "pass"   // internal: keep the text (allow-listed and excluded spans)
+	ActionOff    Action = "off"    // config only: the entity is switched off, it never becomes a rule
 )
+
+// Valid reports whether a is an action a config may set: redact, block or off.
+// ActionPass is internal and not valid there.
+func (a Action) Valid() bool { return a == ActionRedact || a == ActionBlock || a == ActionOff }
+
+// String returns the config text of the action.
+func (a Action) String() string { return string(a) }
+
+// SecretRule is implemented by the module that owns the whole-value
+// redaction of JSON secret keys (the token module). The engine picks the rule
+// by this interface, not by the module name.
+type SecretRule interface {
+	IsSecretRule() bool
+}
 
 // Rule binds a module to its label, action and priorities.
 type Rule struct {
@@ -60,7 +75,7 @@ type Engine struct {
 
 	skipKeys     map[string]bool
 	secretSuffix []string
-	secretRule   int // index of the "token" rule, -1 if absent
+	secretRule   int // index of the SecretRule rule, -1 if absent
 	ph           placeholderFormat
 	cache        *cache
 }
@@ -92,7 +107,7 @@ func NewEngine(rules []Rule, opts Options) (*Engine, error) {
 		}
 		pf, _ := r.Mod.(Prefilter)
 		e.pf = append(e.pf, pf)
-		if r.Mod.Name() == "token" && r.Action != ActionPass {
+		if sr, ok := r.Mod.(SecretRule); ok && sr.IsSecretRule() && r.Action != ActionPass {
 			e.secretRule = i
 		}
 	}

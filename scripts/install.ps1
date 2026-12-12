@@ -11,6 +11,9 @@
 #   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon (ailter install -status-port N):
 #                       a new config gets "status_listen": "127.0.0.1:N". Answers the question in advance; unset: asked
 #                       when the tray icon is chosen in an interactive session (default 8786)
+#   AILTER_REPLACE_CONFIG  1: if a config already exists, rename it with a date suffix and write the starter config
+#                       (one entry per AI provider; ailter install -replace-config); 0: never ask, keep it; unset: ask
+#                       in an interactive session when the logon task or the tray icon is set up for the first time
 #   AILTER_NO_PATH      set to 1 to leave the user PATH untouched
 #   AILTER_BASE_URL     release download base (default: https://github.com/dv-proj/ailter/releases)
 $ErrorActionPreference = 'Stop'
@@ -23,6 +26,21 @@ function Fail($msg) { throw "install: $msg" }
 function Test-StatusPort($s) {
   $n = 0
   return (($s -match '^[0-9]{1,5}$') -and [int]::TryParse($s, [ref]$n) -and $n -ge 1 -and $n -le 65535)
+}
+
+# True when the existing config should be replaced by the starter config (the old one is renamed with a date suffix).
+function Get-ReplaceConfig($ask) {
+  $cfg = Join-Path $env:APPDATA 'ailter\config.jsonc'
+  if (-not (Test-Path $cfg)) { return $false }
+  if ($env:AILTER_REPLACE_CONFIG -eq '1') { return $true }
+  if ($env:AILTER_REPLACE_CONFIG -eq '0' -or -not $ask) { return $false }
+  if (Test-Interactive) {
+    try {
+      $answer = Read-Host "A config already exists ($cfg). Replace it with the starter config (one entry per AI provider)? The old file is kept with a date suffix. [y/N]"
+      return ($answer -match '^\s*(y|yes|д|да)\s*$')
+    } catch {}
+  }
+  return $false
 }
 
 function Test-Interactive {
@@ -151,6 +169,7 @@ if ($autostart) {
     $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
     if ($port) { $installArgs += @('-status-port', [string]$port) }
   }
+  if (Get-ReplaceConfig (-not $hadTray)) { $installArgs += '-replace-config' }   # an upgrade does not ask again
   & $exe @installArgs
 } elseif (Test-Path $trayExe) {
   $tray = $false
@@ -172,6 +191,7 @@ if ($autostart) {
     $installArgs = @('install', '-tray-only', '-now')
     $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
     if ($port) { $installArgs += @('-status-port', [string]$port) }
+    if (Get-ReplaceConfig (-not $hadTray)) { $installArgs += '-replace-config' }   # an upgrade does not ask again
     & $exe @installArgs
   }
 }

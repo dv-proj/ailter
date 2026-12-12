@@ -447,9 +447,12 @@ func isBase64Byte(c byte) bool {
 		c == '+' || c == '/' || c == '=' || c == '\r' || c == '\n'
 }
 
+// dataURIPrefix starts a data: URI.
+const dataURIPrefix = "data:"
+
 // isBinary reports data URIs and long base64 blobs.
 func isBinary(s string, minLen int) bool {
-	if strings.HasPrefix(s, "data:") {
+	if strings.HasPrefix(s, dataURIPrefix) {
 		if c := strings.IndexByte(s, ','); c > 0 && strings.HasSuffix(s[:c], ";base64") {
 			return true
 		}

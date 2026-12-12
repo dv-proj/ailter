@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // DefaultsKey is the reserved name of the shared section in a named config file.
@@ -103,7 +105,11 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	} else {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("config: %v", err)
+			return nil, fmt.Errorf(errConfigFmt, err)
+		}
+		b, cerr := stripComments(b) // the file may carry // and /* */ comments
+		if cerr != nil {
+			return nil, fmt.Errorf("config: %v (file %s)", cerr, path)
 		}
 		top, perr := parseObject(b)
 		if perr != nil {
@@ -165,7 +171,7 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 		}
 		c := Default()
 		c.name, c.named, c.docKey, c.docDef = it.name, named, it.key, it.def
-		c.over = map[string]string{}
+		c.over = map[string]origin{}
 		fail := func(err error) error {
 			if !named {
 				return err
@@ -181,21 +187,11 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 				return nil, fail(err)
 			}
 		}
-		set := func(dst *string, env, flag, field, flagName string) {
-			if v := getenv(env); v != "" {
-				*dst = v
-				c.over[field] = "env " + env
-			}
-			if flag != "" {
-				*dst = flag
-				c.over[field] = "flag -" + flagName
-			}
-		}
-		set(&c.Listen, "AILTER_LISTEN", o.Listen, "listen", "listen")
-		set(&c.StatusListen, "AILTER_STATUS_LISTEN", o.StatusListen, "status_listen", "status-listen")
-		set(&c.Upstream, "AILTER_UPSTREAM", o.Upstream, "upstream", "upstream")
-		set(&c.Mode, "AILTER_MODE", o.Mode, "mode", "mode")
-		set(&c.Log.Level, "AILTER_LOG_LEVEL", o.LogLevel, "log.level", "log-level")
+		override(c, getenv, &c.Listen, vocab.SettingListen, o.Listen, keyListen)
+		override(c, getenv, &c.StatusListen, vocab.SettingStatusListen, o.StatusListen, KeyStatusListen)
+		override(c, getenv, &c.Upstream, vocab.SettingUpstream, o.Upstream, keyUpstream)
+		override(c, getenv, &c.Mode, vocab.SettingMode, o.Mode, keyMode)
+		override(c, getenv, &c.Log.Level, vocab.SettingLogLevel, o.LogLevel, keyLogLevel)
 		if err := c.validate(); err != nil {
 			return nil, fail(err)
 		}
@@ -214,13 +210,27 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	return out, nil
 }
 
+// override sets *dst from the environment variable and then from the flag
+// (the flag wins), and records where the value came from. The plain text of the
+// environment and the flags becomes the setting's type here; validate checks it.
+func override[T ~string](c *Config, getenv func(string) string, dst *T, s vocab.Setting, flagValue, field string) {
+	if v := getenv(string(s.Env)); v != "" {
+		*dst = T(v)
+		c.over[field] = origin{kind: originEnv, detail: string(s.Env)}
+	}
+	if flagValue != "" {
+		*dst = T(flagValue)
+		c.over[field] = origin{kind: originFlag, detail: string(s.Flag)}
+	}
+}
+
 // shareStatusListen makes status_listen process-wide: every config that sets
 // it must set the same value, and all configs end up with that value. The
 // shared value must not collide with the listen address of any config.
 func shareStatusListen(cfgs []*Config) error {
 	var first *Config
 	for _, c := range cfgs {
-		if c.source([]string{"status_listen"}) == "source code" {
+		if c.source([]string{KeyStatusListen}).kind == originCode {
 			continue
 		}
 		if first == nil {
@@ -237,7 +247,7 @@ func shareStatusListen(cfgs []*Config) error {
 	for _, c := range cfgs {
 		if c.StatusListen != first.StatusListen {
 			c.StatusListen = first.StatusListen
-			c.over["status_listen"] = first.name // shown as the source in -explain
+			c.over[KeyStatusListen] = origin{kind: originConfig, detail: first.name} // shown as the source in -explain
 		}
 	}
 	if first.StatusListen == StatusOff {
@@ -277,7 +287,40 @@ func (c *Config) Named() bool { return c.named }
 type Value struct {
 	Path   string
 	Value  string // compact JSON
-	Source string // "source code", "_default", the config name, "env X" or "flag -x"
+	Source string // origin text: "source code", "_default", the config name, "env X" or "flag -x"
+}
+
+// originKind says where a setting value comes from.
+type originKind int
+
+const (
+	originCode     originKind = iota // built-in default
+	originDefaults                   // the shared "_default" section of the file
+	originConfig                     // the config's own section (detail: its name)
+	originEnv                        // an environment variable (detail: its name)
+	originFlag                       // a command-line flag (detail: its name)
+)
+
+// origin is the source of one effective value.
+type origin struct {
+	kind   originKind
+	detail string
+}
+
+// String is the text shown by -explain.
+func (o origin) String() string {
+	switch o.kind {
+	case originDefaults:
+		return DefaultsKey
+	case originConfig:
+		return o.detail
+	case originEnv:
+		return "env " + o.detail
+	case originFlag:
+		return "flag -" + o.detail
+	case originCode:
+	}
+	return "source code"
 }
 
 func has(doc map[string]any, path []string) bool {
@@ -286,7 +329,7 @@ func has(doc map[string]any, path []string) bool {
 		m, ok := cur.(map[string]any)
 		if !ok {
 			// A module given as a plain action string sets only its action.
-			return len(path) >= 2 && path[0] == "modules" && i == 2 && p == "action"
+			return len(path) >= 2 && path[0] == keyModules && i == 2 && p == keyAction
 		}
 		v, ok := m[p]
 		if !ok {
@@ -297,17 +340,17 @@ func has(doc map[string]any, path []string) bool {
 	return true
 }
 
-func (c *Config) source(path []string) string {
-	if s, ok := c.over[strings.Join(path, ".")]; ok {
-		return s
+func (c *Config) source(path []string) origin {
+	if o, ok := c.over[strings.Join(path, ".")]; ok {
+		return o
 	}
 	if has(c.docKey, path) {
-		return c.name
+		return origin{kind: originConfig, detail: c.name}
 	}
 	if has(c.docDef, path) {
-		return DefaultsKey
+		return origin{kind: originDefaults}
 	}
-	return "source code"
+	return origin{kind: originCode}
 }
 
 // Explain lists every effective setting with its origin.
@@ -335,7 +378,7 @@ func (c *Config) Explain() ([]Value, error) {
 			return
 		}
 		j, _ := json.Marshal(v)
-		out = append(out, Value{Path: strings.Join(path, "."), Value: string(j), Source: c.source(path)})
+		out = append(out, Value{Path: strings.Join(path, "."), Value: string(j), Source: c.source(path).String()})
 	}
 	walk(nil, m)
 	return out, nil

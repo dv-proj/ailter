@@ -42,10 +42,10 @@ func BuildCustom(c CustomSpec) (filter.Module, error) {
 			}
 			// any run of whitespace (a line break, a double or no-break space) matches a space
 			a := spaceRe.ReplaceAllString(regexp.QuoteMeta(l), `[\s\x{a0}\x{202f}]+`)
-			if isASCIIWord(l[0]) {
+			if isWordByte(l[0]) {
 				a = `\b` + a
 			}
-			if isASCIIWord(l[len(l)-1]) {
+			if isWordByte(l[len(l)-1]) {
 				a += `\b`
 			}
 			alts = append(alts, a)
@@ -75,10 +75,6 @@ func BuildCustom(c CustomSpec) (filter.Module, error) {
 
 var spaceRe = regexp.MustCompile(`[ \t\r\n\x{a0}\x{202f}]+`)
 
-func isASCIIWord(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
-}
-
 func (m *customModule) Name() string { return m.name }
 
 func (m *customModule) Find(text string) []filter.Match {
@@ -92,10 +88,7 @@ func (m *customModule) Find(text string) []filter.Match {
 	}
 	for _, re := range m.pats {
 		for _, idx := range re.FindAllStringSubmatchIndex(text, -1) {
-			s, e := idx[0], idx[1]
-			if len(idx) >= 4 && idx[2] >= 0 {
-				s, e = idx[2], idx[3]
-			}
+			s, e := group1(idx)
 			if e > s {
 				out = append(out, filter.Match{Start: s, End: e})
 			}

@@ -53,14 +53,17 @@ func (w *Writer) open() error {
 	return nil
 }
 
+// rotated is the name of the n-th rotated file.
+func (w *Writer) rotated(n int) string { return fmt.Sprintf("%s.%d", w.path, n) }
+
 // rotate shifts the files. It always reopens the log afterwards, so a failed
 // rename (for example a file held open on Windows) does not stop logging.
 func (w *Writer) rotate() error {
 	_ = w.f.Close()
-	_ = os.Remove(fmt.Sprintf("%s.%d", w.path, w.keep))
+	_ = os.Remove(w.rotated(w.keep))
 	var first error
 	for i := w.keep - 1; i >= 1; i-- {
-		if err := os.Rename(fmt.Sprintf("%s.%d", w.path, i), fmt.Sprintf("%s.%d", w.path, i+1)); err != nil && !os.IsNotExist(err) && first == nil {
+		if err := os.Rename(w.rotated(i), w.rotated(i+1)); err != nil && !os.IsNotExist(err) && first == nil {
 			first = err
 		}
 	}

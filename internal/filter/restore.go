@@ -27,14 +27,23 @@ type template struct {
 	prefix, suffix string   // payload around the carried literal
 }
 
+// JSON keys of tool-call deltas whose string value is itself JSON text.
+const (
+	keyPartialJSON = "partial_json"
+	keyArguments   = "arguments"
+)
+
+// sseDataPrefix starts the data line of a server-sent event.
+const sseDataPrefix = "data:"
+
 // streamKeys are JSON keys whose string values arrive in deltas.
 // (thinking is opaque and never restored; the Responses API "delta" string
 // is handled apart, by event type.)
 var streamKeys = map[string]bool{"text": true, "content": true,
-	"reasoning_content": true, "partial_json": true, "arguments": true}
+	"reasoning_content": true, keyPartialJSON: true, keyArguments: true}
 
 // innerJSONKeys hold JSON text inside a string, so originals need double escaping.
-var innerJSONKeys = map[string]bool{"partial_json": true, "arguments": true}
+var innerJSONKeys = map[string]bool{keyPartialJSON: true, keyArguments: true}
 
 // NewRestorer returns nil when the session produced no placeholders.
 func (s *Session) NewRestorer() *Restorer {
@@ -154,14 +163,14 @@ func (r *Restorer) event(lines []string) (pre []string, out []string) {
 	}
 	di, n := -1, 0
 	for i, l := range lines {
-		if strings.HasPrefix(l, "data:") {
+		if strings.HasPrefix(l, sseDataPrefix) {
 			di, n = i, n+1
 		}
 	}
 	if n != 1 {
 		return nil, lines
 	}
-	data := strings.TrimPrefix(strings.TrimPrefix(lines[di], "data:"), " ")
+	data := strings.TrimPrefix(strings.TrimPrefix(lines[di], sseDataPrefix), " ")
 	if strings.TrimSpace(data) == "[DONE]" {
 		return r.flush(), lines
 	}

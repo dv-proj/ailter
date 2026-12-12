@@ -1,11 +1,16 @@
 //go:build windows
 
-package tray
+package tray_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/tray"
+)
 
 func TestStartCommandHidden(t *testing.T) {
-	a := StartCommand(`C:\ailter.exe`, `C:\c.json`).SysProcAttr
+	a := tray.StartCommand(`C:\ailter.exe`, `C:\c.json`).SysProcAttr
 	if a == nil || !a.HideWindow {
 		t.Fatalf("want HideWindow: %+v", a)
 	}
@@ -13,7 +18,7 @@ func TestStartCommandHidden(t *testing.T) {
 	if a.CreationFlags != want {
 		t.Fatalf("flags %#x, want %#x", a.CreationFlags, want)
 	}
-	o := OpenCommand("windows", `C:\x.log`).SysProcAttr
+	o := tray.OpenCommand(platform.GOOSWindows, `C:\x.log`).SysProcAttr
 	if o == nil || !o.HideWindow || o.CreationFlags != 0x08000000 {
 		t.Fatalf("open: %+v", o)
 	}

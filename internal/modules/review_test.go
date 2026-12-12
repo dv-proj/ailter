@@ -49,7 +49,7 @@ func TestEmailNotRemoteUser(t *testing.T) {
 func TestPrefixedUnderscoreTokens(t *testing.T) {
 	run(t, "", []tc{
 		{"k gsk_" + strings.Repeat("aB3dE5", 8) + " z", "k [TOKEN_1] z"},
-		{"dop_v1_" + strings.Repeat("0a1b2c3d", 8), "[TOKEN_1]"},
+		{"dop_v1_" + strings.Repeat("0a1b2c3d", 8), tokenMasked},
 		{"get_user_profile_settings_value_name_long", "get_user_profile_settings_value_name_long"},
 		{"gsk_short", "gsk_short"},
 	})

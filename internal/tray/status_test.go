@@ -1,4 +1,4 @@
-package tray
+package tray_test
 
 import (
 	"context"
@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/dv-proj/ailter/internal/tray"
+	"github.com/dv-proj/ailter/internal/wire"
 )
 
 const okBody = `{"version":"1.2.3","pid":42,"started":"2026-01-02T03:04:05Z","uptime_s":7500,
@@ -14,14 +17,14 @@ const okBody = `{"version":"1.2.3","pid":42,"started":"2026-01-02T03:04:05Z","up
 
 func TestFetchOK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != StatusPath || r.Method != http.MethodGet {
+		if r.URL.Path != wire.StatusPath || r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
 		_, _ = w.Write([]byte(okBody))
 	}))
 	defer srv.Close()
-	c := &Client{Base: srv.URL + "/"}
+	c := &tray.Client{Base: srv.URL + "/"}
 	st, err := c.Fetch(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -43,8 +46,8 @@ func TestFetchErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(h)
 			defer srv.Close()
-			if _, err := (&Client{Base: srv.URL}).Fetch(context.Background()); err == nil {
-				t.Fatal("want error")
+			if _, err := (&tray.Client{Base: srv.URL}).Fetch(context.Background()); err == nil {
+				t.Fatal(msgWantError)
 			}
 		})
 	}
@@ -54,8 +57,8 @@ func TestFetchNoServer(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	base := srv.URL
 	srv.Close()
-	if _, err := (&Client{Base: base}).Fetch(context.Background()); err == nil {
-		t.Fatal("want error")
+	if _, err := (&tray.Client{Base: base}).Fetch(context.Background()); err == nil {
+		t.Fatal(msgWantError)
 	}
 }
 
@@ -65,17 +68,17 @@ func TestFetchTimeout(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	start := time.Now()
-	_, err := (&Client{Base: srv.URL}).Fetch(context.Background())
+	_, err := (&tray.Client{Base: srv.URL}).Fetch(context.Background())
 	if err == nil {
 		t.Fatal("want timeout")
 	}
-	if d := time.Since(start); d > RequestTimeout+time.Second {
+	if d := time.Since(start); d > tray.RequestTimeout+time.Second {
 		t.Fatalf("took %v", d)
 	}
 }
 
 func TestFetchBadURL(t *testing.T) {
-	if _, err := (&Client{Base: "http://bad host"}).Fetch(context.Background()); err == nil {
-		t.Fatal("want error")
+	if _, err := (&tray.Client{Base: "http://bad host"}).Fetch(context.Background()); err == nil {
+		t.Fatal(msgWantError)
 	}
 }

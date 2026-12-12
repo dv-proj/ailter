@@ -8,7 +8,7 @@ import (
 
 func buildIBAN(any) (filter.Module, error) {
 	return &regexModule{
-		name:     "iban",
+		name:     string(IBAN),
 		patterns: []pat{p(`\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b`, validIBAN)},
 		prefilt:  func(t string) bool { return len(ibanAnchors(t)) > 0 },
 		wins:     func(t string) []window { return buildWindows(t, ibanAnchors(t), 48) },

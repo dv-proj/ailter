@@ -1,14 +1,19 @@
 //go:build !windows
 
-package tray
+package tray_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/tray"
+)
 
 func TestStartCommandSetsid(t *testing.T) {
-	if !StartCommand("ailter", "").SysProcAttr.Setsid {
+	if !tray.StartCommand("ailter", "").SysProcAttr.Setsid {
 		t.Fatal("want Setsid")
 	}
-	if OpenCommand("linux", "/x").SysProcAttr != nil {
+	if tray.OpenCommand(platform.GOOSLinux, "/x").SysProcAttr != nil {
 		t.Fatal("open needs no special attributes")
 	}
 }
