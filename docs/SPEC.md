@@ -1,6 +1,6 @@
 # ailter: sensitive-data filtering specification
 
-Status: describes the implemented design (`cmd/ailter`, `internal/*`). The README is the user guide; this spec is the reference for behaviour, fields and defaults. Sections 2, 14 and 15 are kept as history.
+Status: describes the implemented design (`cmd/ailter`, `internal/*`). The manual (docs/MANUAL.md) is the user guide; this spec is the reference for behaviour, fields and defaults. Sections 2, 14 and 15 are kept as history.
 
 ## 1. Goals and non-goals
 
