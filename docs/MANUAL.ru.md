@@ -43,6 +43,7 @@ client ──► ailter (127.0.0.1:8787) ──► upstream API
   - [Устранение неполадок](#устранение-неполадок)
 - [Конфигурация](#конфигурация)
   - [Основы](#основы)
+  - [Стартовый конфиг](#стартовый-конфиг)
   - [Примеры](#примеры)
   - [Сущности](#сущности)
   - [Скрытие приватных репозиториев и хостов](#скрытие-приватных-репозиториев-и-хостов)
@@ -117,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install
 
 Переменные: `AILTER_VERSION` (например `1.2.0`, по умолчанию последняя), `AILTER_INSTALL_DIR` (по умолчанию `~/.local/bin`), `AILTER_AUTOSTART`. Если каталога нет в `PATH`, скрипт об этом скажет.
 
-В конце скрипт спрашивает «Запускать ailter в фоне при входе (служба systemd user / агент launchd)? [y/N]» (по умолчанию нет). Ответ читается с терминала, поэтому вопрос работает и при `curl | sh`. Ответ «да» создаёт службу, описанную в разделе «Работа в фоне»: отсутствующий `~/.config/ailter/config.json` (лог в `~/.local/state/ailter/ailter.log` в Linux и `~/Library/Logs/ailter.log` в macOS; существующий конфиг не меняется), пользовательский unit systemd или агент launchd с абсолютным путём установленного бинарника, и запускает её. `AILTER_AUTOSTART=1` отвечает «да» без вопроса, `AILTER_AUTOSTART=0` никогда не спрашивает. Без терминала скрипт не спрашивает и выводит подсказку. Если systemd для пользователя недоступен, скрипт выводит предупреждение, а установка всё равно завершается успешно. Если служба уже есть, повторный запуск скрипта только перезапускает её с новым бинарником.
+В конце скрипт спрашивает «Запускать ailter в фоне при входе (служба systemd user / агент launchd)? [y/N]» (по умолчанию нет). Ответ читается с терминала, поэтому вопрос работает и при `curl | sh`. Ответ «да» создаёт службу, описанную в разделе «Работа в фоне»: отсутствующий `~/.config/ailter/config.json` (стартовый конфиг с записью на каждого провайдера, см. «Стартовый конфиг»; лог в `~/.local/state/ailter/ailter.log` в Linux и `~/Library/Logs/ailter.log` в macOS; существующий конфиг не меняется), пользовательский unit systemd или агент launchd с абсолютным путём установленного бинарника, и запускает её. `AILTER_AUTOSTART=1` отвечает «да» без вопроса, `AILTER_AUTOSTART=0` никогда не спрашивает. Без терминала скрипт не спрашивает и выводит подсказку. Если systemd для пользователя недоступен, скрипт выводит предупреждение, а установка всё равно завершается успешно. Если служба уже есть, повторный запуск скрипта только перезапускает её с новым бинарником.
 
 #### Архив (tar.gz)
 
@@ -219,27 +220,34 @@ $env:AILTER_MODE = "dry_run"; ailter -config $env:APPDATA\ailter\config.json   #
 
 ### Подключение агентов
 
-Агенту нужен только другой базовый URL; API-ключ остаётся в агенте и передаётся без изменений. Задайте по одной конфигурации на каждый upstream (в одном файле или по экземпляру на upstream при запуске флагами), затем укажите агенту базовый URL `http://127.0.0.1:<port>` плюс обычный путь.
+Агенту нужен только другой базовый URL; API-ключ остаётся в агенте и передаётся без изменений. В стартовом конфиге (см. «Стартовый конфиг») уже есть по одной конфигурации на каждого провайдера ниже, поэтому укажите агенту базовый URL `http://127.0.0.1:<port>` плюс обычный путь. При запуске только флагами запускайте по экземпляру на upstream.
 
-| Агент / клиент | Upstream (`-upstream`) | Настройка |
-|---|---|---|
-| Claude Code (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` |
-| Claude Code через Z.ai (GLM) | `https://api.z.ai` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787/api/anthropic` |
-| Codex CLI, OpenAI SDK | `https://api.openai.com` | `OPENAI_BASE_URL=http://127.0.0.1:8788/v1` |
-| Aider (OpenAI) | `https://api.openai.com` | `OPENAI_API_BASE=http://127.0.0.1:8788/v1` |
-| Aider (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_API_BASE=http://127.0.0.1:8787` |
-| OpenCode, Cline, Continue, Roo | любой | поле «Base URL» провайдера в настройках или конфиг-файле |
-| curl, скрипты | любой | тот же URL вместо хоста провайдера |
+| Провайдер | Клиенты | Конфигурация (порт) | Настройка |
+|---|---|---|---|
+| OpenAI | Codex (API-ключ), OpenCode, Continue, Aider | `openai` (8787) | Codex: `openai_base_url = "http://127.0.0.1:8787/v1"` в пользовательском `~/.codex/config.toml`; остальные: базовый URL `http://127.0.0.1:8787/v1` (Aider: `OPENAI_API_BASE`) |
+| Anthropic (Claude) | Claude Code, OpenCode, Cline, Aider | `anthropic` (8788) | `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` |
+| Google (Gemini) | Gemini CLI, OpenCode, Continue | `gemini` (8789) | `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8789` вместе с `GEMINI_API_KEY` |
+| DeepSeek | OpenCode, Cline, Continue, Claude Code | `deepseek` (8790) | В стиле OpenAI `http://127.0.0.1:8790`; Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8790/anthropic` |
+| Z.ai (GLM) | OpenCode, Kilo Code, Claude Code | `zai` (8791) | Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8791/api/anthropic`; В стиле OpenAI `http://127.0.0.1:8791/api/coding/paas/v4` |
+| Alibaba (Qwen) | Qwen Code, OpenCode, Continue, Claude Code | `qwen` (8792) | В стиле OpenAI `http://127.0.0.1:8792/compatible-mode/v1`; В стиле Anthropic `http://127.0.0.1:8792/apps/anthropic` |
+| Moonshot AI (Kimi API) | OpenCode, Claude Code (API Moonshot, модели Kimi) | `moonshot` (8793) | В стиле OpenAI `http://127.0.0.1:8793/v1`; В стиле Anthropic `http://127.0.0.1:8793/anthropic` |
+| Moonshot AI (Kimi Code) | Kimi Code CLI, OpenCode, Claude Code | `kimi-code` (8794) | В стиле Anthropic `http://127.0.0.1:8794/coding/` (Claude Code: `ANTHROPIC_BASE_URL`); в стиле OpenAI `http://127.0.0.1:8794/coding/v1` |
+| Mistral AI | OpenCode, Continue, Aider | `mistral` (8795) | В стиле OpenAI `http://127.0.0.1:8795/v1` |
+| xAI (Grok) | OpenCode, Continue (Grok) | `xai` (8796) | В стиле OpenAI `http://127.0.0.1:8796/v1` |
+| MiniMax | OpenCode, OpenAI-совместимые клиенты, Claude Code | `minimax` (8797) | В стиле OpenAI `http://127.0.0.1:8797/v1`; Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8797/anthropic` |
+| Alibaba (Qwen Coding Plan, свой ключ) | Qwen Code, Claude Code | `qwen-coding` (8798) | В стиле OpenAI `http://127.0.0.1:8798/v1`; в стиле Anthropic `http://127.0.0.1:8798/apps/anthropic` |
+
+В стартовых записях указаны глобальные хосты. У ряда провайдеров есть и региональные хосты (Китай, ЕС, США): подставьте такой хост в `upstream` записи сами, по документации вендора. Ключ должен соответствовать хосту: ключ Qwen Coding Plan работает только на своём хосте, ключ Kimi Code только на `api.kimi.ai`, а Z.ai Coding Plan использует на том же хосте другие пути (`/api/coding/paas/v4`). Aider, Cline, Continue и OpenCode своей записи не имеют: укажите их провайдеру запись этого провайдера (`OPENAI_API_BASE` и `ANTHROPIC_API_BASE` у Aider, поле базового URL в остальных). Ограничения: Codex со входом через ChatGPT ходит в бэкенд ChatGPT, а не на хост API (`chatgpt_base_url` в `~/.codex/config.toml` меняет только поток входа), а Gemini CLI использует `GOOGLE_GEMINI_BASE_URL` только при входе по `GEMINI_API_KEY`: при входе через Google или в Vertex AI прокси трафик не видит. Хосты и пути взяты из документации вендоров (декабрь 2026) и не проверялись на живых аккаунтах; если запрос даёт 404 или 401, сверьте их.
 
 ```bash
-# terminal 1: Anthropic upstream
-ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8787
-# terminal 2: OpenAI upstream (a second instance)
-ailter -upstream https://api.openai.com -listen 127.0.0.1:8788
+# terminal 1: OpenAI upstream (same ports as in the starter config)
+ailter -upstream https://api.openai.com -listen 127.0.0.1:8787
+# terminal 2: Anthropic upstream (a second instance)
+ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8788
 
 # terminal 3: run the agent through the proxy
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
-OPENAI_BASE_URL=http://127.0.0.1:8788/v1 codex
+OPENAI_BASE_URL=http://127.0.0.1:8787/v1 codex
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 ```
 
 Сначала проверьте новую конфигурацию с `AILTER_MODE=dry_run`, затем посмотрите лог или файл аудита. Агенты, которые отправляют запросы через собственное облако (например, IDE-ассистенты с бэкендом вендора), таким способом отфильтровать нельзя: прокси видит только тот трафик, который идёт через него.
@@ -259,7 +267,7 @@ ailter uninstall                             # stop and remove the tasks
 
 `install` не требует прав администратора: он создаёт задачу для текущего пользователя, которая запускает `ailter serve` при **входе в систему** (а не при загрузке), перезапускает его после сбоя и не имеет ограничения по времени. Используйте `-now`, чтобы запустить сразу. Запускайте команду из окончательного расположения `ailter.exe`; если файл позже переместить, нужно снова выполнить `install`.
 
-- Конфиг: `%APPDATA%\ailter\config.json`; создаётся только если отсутствует (с `{"default":{"log":{"path":"<файл лога>"}}}`, остальное по умолчанию), никогда не перезаписывается. `upstream` и остальное задайте там. Если в существующем конфиге нет `log.path`, `install` выводит подсказку добавить его.
+- Конфиг: `%APPDATA%\ailter\config.json`; создаётся только если отсутствует (стартовый конфиг: запись на каждого провайдера, см. «Стартовый конфиг»; `log.path` указывает на файл лога), никогда не перезаписывается. Записи правьте там. Если в существующем конфиге нет `log.path`, `install` выводит подсказку добавить его.
 - Лог: `%LOCALAPPDATA%\ailter\ailter.log` (`-log` меняет путь; он записывается как `log.path` в новый конфиг). Ротация по размеру: 10 МБ, хранится 3 старых файла (`ailter.log.1` ... `.3`); см. `log.max_mb` и `log.keep`.
 - После этого направьте агентов на `http://127.0.0.1:8787` (плюс обычный путь), см. таблицу выше. `status` показывает, существует ли задача и запущена ли она, и опрашивает `/_ailter/health`.
 - В других системах эти команды выводят «install is only supported on Windows».
@@ -461,12 +469,26 @@ curl http://127.0.0.1:8786/_ailter/status
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
 | `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (общий для всех конфигураций процесса; по умолчанию выключен) |
 
-Расположение конфиг-файла (у программы нет фиксированного пути по умолчанию, передавайте его через `-config`; здесь указаны места, которые использует документация):
+### Стартовый конфиг
 
-| ОС | Конфиг-файл |
-|---|---|
-| Windows | `%APPDATA%\ailter\config.json` (создаётся `ailter install`, если отсутствует) |
-| Linux, macOS | `~/.config/ailter/config.json` (соглашение, создайте сами) |
+Установщики создают пользовательский конфиг (путь см. в «Основах»), если его нет, и никогда его не перезаписывают; `ailter init [-config f] [-log f] [-status-port N]` делает то же вручную на любой ОС. В новом файле по одной конфигурации на каждого провайдера, а в `_default` лежат `log.path` и, если вы выбрали порт статуса, `status_listen`:
+
+| Конфигурация | Listen | Upstream |
+|---|---|---|
+| `openai` | `127.0.0.1:8787` | `https://api.openai.com` |
+| `anthropic` | `127.0.0.1:8788` | `https://api.anthropic.com` |
+| `gemini` | `127.0.0.1:8789` | `https://generativelanguage.googleapis.com` |
+| `deepseek` | `127.0.0.1:8790` | `https://api.deepseek.com` |
+| `zai` | `127.0.0.1:8791` | `https://api.z.ai` |
+| `qwen` | `127.0.0.1:8792` | `https://dashscope-intl.aliyuncs.com` |
+| `moonshot` | `127.0.0.1:8793` | `https://api.moonshot.ai` |
+| `kimi-code` | `127.0.0.1:8794` | `https://api.kimi.ai` |
+| `mistral` | `127.0.0.1:8795` | `https://api.mistral.ai` |
+| `xai` | `127.0.0.1:8796` | `https://api.x.ai` |
+| `minimax` | `127.0.0.1:8797` | `https://api.minimax.io` |
+| `qwen-coding` | `127.0.0.1:8798` | `https://coding-intl.dashscope.aliyuncs.com` |
+
+Список берётся из `internal/config/starter_providers.json` (встроен в бинарник; чтобы изменить список, правьте файл и пересоберите). Порты идут от 8787 вверх в порядке этого файла и пропускают порт статуса, поэтому порт статуса внутри этого диапазона сдвигает последующие записи на единицу. `serve` открывает каждую запись, так что ненужные удалите (неиспользуемая запись только занимает порт). `modules`, `mode` и остальное добавляйте в запись или в `_default`, см. «Несколько конфигураций в одном файле». `ailter serve -explain` покажет действующие значения.
 
 ### Примеры
 
@@ -815,6 +837,21 @@ task test:race      # с детектором гонок (как в CI)
 task test:windows   # из WSL: тесты как процессы Windows
 task check          # vet + lint + тесты с -race (что проверяет CI)
 ```
+
+Сборка, такая же как в релизе (`scripts/build.sh`, его же использует `.github/workflows/release.yml`): только бинарники, в `build/<os>_<arch>/` (папка в `.gitignore`). Версия берётся из последнего git-тега; `VERSION=1.2.3` её меняет. Задачи вложены: всё, затем ОС, затем платформа, затем один бинарник.
+
+```bash
+task build:all                           # всё сразу: Windows, Linux, macOS
+task build:windows                       # одна ОС (также build:linux, build:macos)
+task build:windows:amd64                 # одна платформа ОС (amd64 или arm64)
+task build:windows:amd64:ailter-tray     # один бинарник (ailter или ailter-tray; для macOS только ailter)
+task build:list                          # цели os/arch
+task build:clean                         # удалить build/
+```
+
+Архивы как в релизе (tar.gz, для Windows zip) кладёт в `build/dist/` отдельная задача, которая сначала собирает бинарники: `task pack`, `task pack GOOS=linux`, `task pack GOOS=linux GOARCH=arm64` (для Windows нужен `zip` или `python3`).
+
+Программа для значка в трее есть только для Windows и Linux. Установщик Windows собирается из `build/windows_<arch>/` в Inno Setup 6 (команда `ISCC` указана в `installer/ailter.iss`).
 
 Без Task:
 

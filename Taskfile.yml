@@ -1,5 +1,14 @@
 version: "3"
 
+vars:
+  # Версия для имён архивов и -X main.version: последний тег (без v), с суффиксом для неотмеченных коммитов; свою - VERSION=1.2.3
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo 0.0.0-dev
+  HOST_OS:
+    sh: go env GOOS
+  HOST_ARCH:
+    sh: go env GOARCH
+
 tasks:
   default:
     desc: Список задач
@@ -56,15 +65,132 @@ tasks:
     cmds:
       - go build -o bin/ ./cmd/ailter ./cmd/ailter-tray
 
-  build:windows:
-    desc: Кросс-сборка для Windows/amd64 в ./bin (ailter.exe и ailter-tray.exe без окна консоли, без cgo)
-    env:
-      GOOS: windows
-      GOARCH: amd64
-      CGO_ENABLED: "0"
+  # Сборка как в релизе (scripts/build.sh, его же вызывает .github/workflows/release.yml).
+  # Только бинарники, в ./build/<os>_<arch>/; версия VERSION=1.2.3 (по умолчанию из git-тега).
+  # Иерархия: build:all > build:<ОС> > build:<ОС>:<платформа> > build:<ОС>:<платформа>:<бинарник>.
+  # ailter-tray (значок в трее) есть для Windows и Linux, для macOS нет.
+  build:list:
+    desc: Список целей сборки (os/arch)
     cmds:
-      - go build -o bin/ailter.exe ./cmd/ailter
-      - go build -ldflags "-H windowsgui" -o bin/ailter-tray.exe ./cmd/ailter-tray
+      - scripts/build.sh targets
+    silent: true
+
+  build:all:
+    desc: "Всё сразу: Windows, Linux, macOS, все платформы и бинарники"
+    cmds:
+      - task: build:windows
+      - task: build:linux
+      - task: build:macos
+
+  build:windows:
+    desc: "Windows: все платформы и бинарники"
+    cmds:
+      - task: build:windows:amd64
+      - task: build:windows:arm64
+
+  build:windows:amd64:
+    desc: "Windows amd64: ailter и ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows amd64
+
+  build:windows:amd64:ailter:
+    desc: "Windows amd64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows amd64 ailter
+
+  build:windows:amd64:ailter-tray:
+    desc: "Windows amd64: только ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows amd64 ailter-tray
+
+  build:windows:arm64:
+    desc: "Windows arm64: ailter и ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows arm64
+
+  build:windows:arm64:ailter:
+    desc: "Windows arm64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows arm64 ailter
+
+  build:windows:arm64:ailter-tray:
+    desc: "Windows arm64: только ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} windows arm64 ailter-tray
+
+  build:linux:
+    desc: "Linux: все платформы и бинарники"
+    cmds:
+      - task: build:linux:amd64
+      - task: build:linux:arm64
+
+  build:linux:amd64:
+    desc: "Linux amd64: ailter и ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux amd64
+
+  build:linux:amd64:ailter:
+    desc: "Linux amd64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux amd64 ailter
+
+  build:linux:amd64:ailter-tray:
+    desc: "Linux amd64: только ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux amd64 ailter-tray
+
+  build:linux:arm64:
+    desc: "Linux arm64: ailter и ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux arm64
+
+  build:linux:arm64:ailter:
+    desc: "Linux arm64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux arm64 ailter
+
+  build:linux:arm64:ailter-tray:
+    desc: "Linux arm64: только ailter-tray"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} linux arm64 ailter-tray
+
+  build:macos:
+    desc: "macOS: все платформы и бинарники"
+    cmds:
+      - task: build:macos:amd64
+      - task: build:macos:arm64
+
+  build:macos:amd64:
+    desc: "macOS amd64: ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} darwin amd64
+
+  build:macos:amd64:ailter:
+    desc: "macOS amd64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} darwin amd64 ailter
+
+  build:macos:arm64:
+    desc: "macOS arm64: ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} darwin arm64
+
+  build:macos:arm64:ailter:
+    desc: "macOS arm64: только ailter"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} darwin arm64 ailter
+
+  build:clean:
+    desc: Удалить ./build (бинарники и архивы)
+    cmds:
+      - rm -rf build
+
+  # Архивы как в релизе (tar.gz для Linux и macOS, zip для Windows) в ./build/dist/; сначала собирает бинарники.
+  # Всё: task pack; одна ОС: GOOS=linux; одна платформа: GOOS=linux GOARCH=arm64.
+  pack:
+    desc: "Архивы как в релизе в build/dist/: task pack [GOOS=windows|linux|darwin [GOARCH=amd64|arm64]]"
+    cmds:
+      - scripts/build.sh all {{.VERSION}} {{.GOOS}} {{.GOARCH}}
 
   lint:
     desc: golangci-lint

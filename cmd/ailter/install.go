@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -401,13 +400,16 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 	return exitOK
 }
 
-// ensureFiles creates the directories and, if no config exists, a minimal one
-// that sends the log to logPath (and, when statusPort > 0, switches the status
-// port on). For an existing config it reports (hint) that log.path is not set
-// and prints the status_listen line to add when the status port is off; the
-// config is never modified.
+// ensureFiles creates the directories and, if no config exists, the starter
+// config (config.StarterJSON: the log in logPath, the status port when
+// statusPort > 0, one entry per agent). For an existing config it reports
+// (hint) that log.path is not set and prints the status_listen line to add
+// when the status port is off; the config is never modified.
 func ensureFiles(cfg, logPath string, statusPort int, stdout io.Writer) (hint bool, err error) {
 	for _, p := range []string{cfg, logPath} {
+		if p == "" {
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return false, err
 		}
@@ -431,12 +433,7 @@ func ensureFiles(cfg, logPath string, statusPort int, stdout io.Writer) (hint bo
 	if err != nil {
 		return false, err
 	}
-	entry := map[string]any{"log": map[string]any{"path": logPath}}
-	if statusPort > 0 {
-		entry["status_listen"] = fmt.Sprintf("127.0.0.1:%d", statusPort)
-	}
-	body, _ := json.Marshal(map[string]any{config.LegacyName: entry})
-	_, werr := f.Write(append(body, '\n'))
+	_, werr := f.Write(config.StarterJSON(logPath, statusPort))
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}

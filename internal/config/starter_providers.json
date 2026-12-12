@@ -1,0 +1,17 @@
+{
+  "_comment": "Providers of the starter config, one named config per entry. 'upstream' is the global host without a path; 'clients' and 'paths' are notes for docs/MANUAL.md and are not written into the config (a client keeps its usual path, only the host part of its base URL becomes 127.0.0.1:<port>). Listen ports follow the order of this list from 8787 and skip the status port, so add new entries at the end to keep the old ports. 'go test ./internal/config' checks the file.",
+  "providers": [
+    {"name": "openai", "upstream": "https://api.openai.com", "clients": "Codex, OpenCode, Continue", "paths": {"openai": "/v1"}},
+    {"name": "anthropic", "upstream": "https://api.anthropic.com", "clients": "Claude Code, OpenCode, Cline", "paths": {"anthropic": "/"}},
+    {"name": "gemini", "upstream": "https://generativelanguage.googleapis.com", "clients": "Gemini CLI (API key login), OpenCode, Continue", "paths": {"native": "/v1beta", "openai": "/v1beta/openai"}},
+    {"name": "deepseek", "upstream": "https://api.deepseek.com", "clients": "OpenCode, Cline, Continue, Claude Code", "paths": {"openai": "/", "anthropic": "/anthropic"}},
+    {"name": "zai", "upstream": "https://api.z.ai", "clients": "OpenCode, Kilo Code, Claude Code", "paths": {"openai": "/api/paas/v4", "openai-coding-plan": "/api/coding/paas/v4", "anthropic": "/api/anthropic"}},
+    {"name": "qwen", "upstream": "https://dashscope-intl.aliyuncs.com", "clients": "Qwen Code, OpenCode, Continue, Claude Code", "paths": {"openai": "/compatible-mode/v1", "anthropic": "/apps/anthropic"}},
+    {"name": "moonshot", "upstream": "https://api.moonshot.ai", "clients": "OpenCode, Claude Code (Kimi models, Moonshot API)", "paths": {"openai": "/v1", "anthropic": "/anthropic"}},
+    {"name": "kimi-code", "upstream": "https://api.kimi.ai", "clients": "Kimi Code CLI, OpenCode, Claude Code", "paths": {"openai": "/coding/v1", "anthropic": "/coding/"}},
+    {"name": "mistral", "upstream": "https://api.mistral.ai", "clients": "OpenCode, Continue, Aider", "paths": {"openai": "/v1"}},
+    {"name": "xai", "upstream": "https://api.x.ai", "clients": "OpenCode, Continue", "paths": {"openai": "/v1"}},
+    {"name": "minimax", "upstream": "https://api.minimax.io", "clients": "OpenCode, OpenAI-compatible clients, Claude Code", "paths": {"openai": "/v1", "anthropic": "/anthropic"}},
+    {"name": "qwen-coding", "upstream": "https://coding-intl.dashscope.aliyuncs.com", "clients": "Qwen Code, Claude Code (Qwen Coding Plan, its own key)", "paths": {"openai": "/v1", "anthropic": "/apps/anthropic"}}
+  ]
+}

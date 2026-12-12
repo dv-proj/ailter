@@ -34,7 +34,7 @@ The "Now" column describes the code before this work.
 ## 3. Architecture
 
 ```
-cmd/ailter        flags, env, subcommands (serve | scan | check-config | install | uninstall | status | version | help)
+cmd/ailter        flags, env, subcommands (serve | scan | check-config | init | install | uninstall | status | version | help)
 internal/config      load, defaults, validation, effective config dump        (new)
 internal/filter      engine, resolution, sessions, JSON walker, restorer, cache
 internal/modules     built-in entities + custom-entity builder + exclusions
@@ -316,6 +316,7 @@ Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and iden
 ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
 ailter scan [-config f] [-name n] [-json] [-show] [file]   # no file or "-": stdin; redacted text to stdout, findings table to stderr
 ailter check-config [-config f] [-name n]                  # validate; print the effective config with defaults
+ailter init [-config f] [-log f] [-status-port N]          # create the starter config if the file is missing (never edits one)
 ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]    # Windows: run at logon via Task Scheduler (tasks ailter and ailter-tray)
 ailter uninstall
 ailter status [-config f]                                  # health check of every config
@@ -324,7 +325,7 @@ ailter help                                                # also -h, --help; ex
 ```
 `scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. `install`, `uninstall` and `status` work on Windows only (exit 1 elsewhere). Exit codes: 0 ok (including `help`), 1 runtime error (for example a port in use), 2 config or flag error (including an unknown command), 3 (`scan` only) something would be blocked.
 
-`-status-listen` also reads `AILTER_STATUS_LISTEN`. On Windows, `install` creates a second Task Scheduler task `ailter-tray` that starts `ailter-tray`; `install -tray-only` creates or refreshes only that task. `install -status-port N` creates a missing config with `"status_listen":"127.0.0.1:N"` (also with `-tray-only`); an existing config is never edited and the line to add is printed. The `ailter` task runs `serve -hide-console` (hidden switch) so no console window stays open; `uninstall` removes both tasks.
+`-status-listen` also reads `AILTER_STATUS_LISTEN`. On Windows, `install` creates a second Task Scheduler task `ailter-tray` that starts `ailter-tray`; `install -tray-only` creates or refreshes only that task. A missing config is created as the starter config (`config.StarterJSON`, also written by `init` and `install.sh`): `_default` with `log.path` and, with `-status-port N`, `"status_listen":"127.0.0.1:N"`, plus one named config per provider of `internal/config/starter_providers.json` (embedded; openai, anthropic, gemini, deepseek, zai, qwen, moonshot, kimi-code, mistral, xai, minimax, qwen-coding) listening on 127.0.0.1 from port 8787 upwards, skipping the status port; this also happens with `-tray-only`. An existing config is never edited and the status line to add is printed. The `ailter` task runs `serve -hide-console` (hidden switch) so no console window stays open; `uninstall` removes both tasks.
 
 ### 12.1 Status port and tray
 

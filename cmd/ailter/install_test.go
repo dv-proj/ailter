@@ -3,9 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/dv-proj/ailter/internal/config"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -110,7 +110,7 @@ func TestInstallUninstallFlow(t *testing.T) {
 	if strings.Join(f.calls, ",") != "create,run" || len(f.xml) < 2 || f.xml[0] != 0xFF {
 		t.Errorf("calls %v", f.calls)
 	}
-	if b, _ := os.ReadFile(cfg); string(b) != `{"default":{"log":{"path":`+strconv.Quote(log)+"}}}\n" {
+	if b, _ := os.ReadFile(cfg); string(b) != string(config.StarterJSON(log, 0)) {
 		t.Errorf("config %q", b)
 	}
 	// existing config is never overwritten

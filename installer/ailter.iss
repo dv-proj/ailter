@@ -3,8 +3,8 @@
 ; optionally registers the logon task(s) (ailter install -now: the proxy and, because ailter-tray.exe
 ; is installed next to it, the tray icon), and removes everything on uninstall.
 ; Build (see .github/workflows/release.yml):
-;   ISCC /DAppVersion=1.2.0 /DArch=amd64 /DSourceExe=..\ailter.exe /DSourceTrayExe=..\ailter-tray.exe /DOutDir=..\dist installer\ailter.iss
-; Arch is amd64 or arm64.
+;   ISCC /DAppVersion=1.2.0 /DArch=amd64 /DSourceExe=..\build\windows_amd64\ailter.exe /DSourceTrayExe=..\build\windows_amd64\ailter-tray.exe /DOutDir=..\build\dist installer\ailter.iss
+; (the exe files come from "scripts/build.sh build VERSION windows ARCH"). Arch is amd64 or arm64.
 
 #ifndef AppVersion
   #error AppVersion is not defined (use /DAppVersion=X.Y.Z)
@@ -19,7 +19,7 @@
   #define SourceTrayExe "..\ailter-tray.exe"
 #endif
 #ifndef OutDir
-  #define OutDir "..\dist"
+  #define OutDir "..\build\dist"
 #endif
 
 [Setup]
