@@ -72,6 +72,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return runScan(args, stdin, stdout, stderr, getenv)
 	case "check-config":
 		return runCheck(args, stdout, stderr, getenv)
+	case "init":
+		return runInit(args, stdout, stderr, getenv)
 	case "install", "uninstall", "status":
 		return runTask(cmd, args, stdout, stderr, getenv)
 	case "version":
@@ -91,6 +93,7 @@ func usage(w io.Writer) {
   ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
   ailter scan [-config f] [-name n] [-json] [-show] [file]   (no file or "-": read stdin)
   ailter check-config [-config f] [-name n]
+  ailter init [-config f] [-log f] [-status-port N]   (create the starter config if it is missing)
   ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]   (Windows: run at logon via Task Scheduler)
   ailter uninstall
   ailter status [-config f]

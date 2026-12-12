@@ -130,18 +130,18 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
 }
 
-# Creates the config only if it is missing; an existing one is never touched.
+# Creates the starter config (one entry per agent) only if it is missing; an
+# existing one is never touched. The binary writes it, so the content is the
+# same on every OS.
 ensure_config() {
   [ -e "$CONFIG" ] && return 0
   mkdir -p "$(dirname "$CONFIG")" "$(dirname "$LOGFILE")" || return 1
-  extra=
   if [ -n "$STATUS_PORT" ]; then
-    extra=",\"status_listen\":\"127.0.0.1:$STATUS_PORT\""
+    "$DIR/ailter" init -config "$CONFIG" -log "$LOGFILE" -status-port "$STATUS_PORT" || return 1
+  else
+    "$DIR/ailter" init -config "$CONFIG" -log "$LOGFILE" || return 1
   fi
-  ( umask 077
-    printf '{"default":{"log":{"path":"%s"}%s}}\n' "$LOGFILE" "$extra" >"$CONFIG" ) || return 1
   chmod 600 "$CONFIG" 2>/dev/null || :
-  echo "Created $CONFIG"
 }
 
 setup_systemd() {

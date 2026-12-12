@@ -43,6 +43,7 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). T
   - [Troubleshooting](#troubleshooting)
 - [Configuration](#configuration)
   - [Basics](#basics)
+  - [Starter config](#starter-config)
   - [Examples](#examples)
   - [Entities](#entities)
   - [Hiding private repositories and hosts](#hiding-private-repositories-and-hosts)
@@ -117,7 +118,7 @@ curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install
 
 Environment: `AILTER_VERSION` (for example `1.2.0`, default: latest), `AILTER_INSTALL_DIR` (default `~/.local/bin`), `AILTER_AUTOSTART`. If the directory is not in `PATH`, the script says so.
 
-At the end the script asks "Run ailter in the background at login (systemd user service / launchd agent)? [y/N]" (default: no). The answer is read from the terminal, so it works with `curl | sh`. Yes creates the service described in "Run in the background": a missing `~/.config/ailter/config.json` (log in `~/.local/state/ailter/ailter.log` on Linux, `~/Library/Logs/ailter.log` on macOS; an existing config is never changed), the systemd user unit or the launchd agent with the absolute path of the installed binary, and starts it. `AILTER_AUTOSTART=1` answers yes without asking, `AILTER_AUTOSTART=0` never asks. Without a terminal the script does not ask and prints a hint. If systemd is not available for your user, it prints a warning and the installation still succeeds. When the service already exists, running the script again only restarts it with the new binary.
+At the end the script asks "Run ailter in the background at login (systemd user service / launchd agent)? [y/N]" (default: no). The answer is read from the terminal, so it works with `curl | sh`. Yes creates the service described in "Run in the background": a missing `~/.config/ailter/config.json` (the starter config with one entry per provider, see "Starter config"; log in `~/.local/state/ailter/ailter.log` on Linux, `~/Library/Logs/ailter.log` on macOS; an existing config is never changed), the systemd user unit or the launchd agent with the absolute path of the installed binary, and starts it. `AILTER_AUTOSTART=1` answers yes without asking, `AILTER_AUTOSTART=0` never asks. Without a terminal the script does not ask and prints a hint. If systemd is not available for your user, it prints a warning and the installation still succeeds. When the service already exists, running the script again only restarts it with the new binary.
 
 #### Archive (tar.gz)
 
@@ -219,27 +220,34 @@ $env:AILTER_MODE = "dry_run"; ailter -config $env:APPDATA\ailter\config.json   #
 
 ### Connect agents
 
-The agent only needs a different base URL; the API key stays in the agent and passes through unchanged. Start one config per upstream (in one file, or one instance per upstream with flags), then set the agent's base URL to `http://127.0.0.1:<port>` plus the usual path.
+The agent only needs a different base URL; the API key stays in the agent and passes through unchanged. The starter config (see "Starter config") already has one config per provider below, so set the agent's base URL to `http://127.0.0.1:<port>` plus the usual path. With flags only, start one instance per upstream.
 
-| Agent / client | Upstream (`-upstream`) | Setting |
-|---|---|---|
-| Claude Code (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` |
-| Claude Code via Z.ai (GLM) | `https://api.z.ai` | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787/api/anthropic` |
-| Codex CLI, OpenAI SDKs | `https://api.openai.com` | `OPENAI_BASE_URL=http://127.0.0.1:8788/v1` |
-| Aider (OpenAI) | `https://api.openai.com` | `OPENAI_API_BASE=http://127.0.0.1:8788/v1` |
-| Aider (Anthropic) | `https://api.anthropic.com` | `ANTHROPIC_API_BASE=http://127.0.0.1:8787` |
-| OpenCode, Cline, Continue, Roo | any | the provider's "Base URL" field in its settings or config file |
-| curl, scripts | any | the same URL instead of the provider host |
+| Provider | Clients | Config (port) | Setting |
+|---|---|---|---|
+| OpenAI | Codex (API key), OpenCode, Continue, Aider | `openai` (8787) | Codex: `openai_base_url = "http://127.0.0.1:8787/v1"` in the user-level `~/.codex/config.toml`; others: base URL `http://127.0.0.1:8787/v1` (Aider: `OPENAI_API_BASE`) |
+| Anthropic (Claude) | Claude Code, OpenCode, Cline, Aider | `anthropic` (8788) | `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` |
+| Google (Gemini) | Gemini CLI, OpenCode, Continue | `gemini` (8789) | `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8789` with `GEMINI_API_KEY` |
+| DeepSeek | OpenCode, Cline, Continue, Claude Code | `deepseek` (8790) | OpenAI-style `http://127.0.0.1:8790`; Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8790/anthropic` |
+| Z.ai (GLM) | OpenCode, Kilo Code, Claude Code | `zai` (8791) | Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8791/api/anthropic`; OpenAI-style `http://127.0.0.1:8791/api/coding/paas/v4` |
+| Alibaba (Qwen) | Qwen Code, OpenCode, Continue, Claude Code | `qwen` (8792) | OpenAI-style `http://127.0.0.1:8792/compatible-mode/v1`; Anthropic-style `http://127.0.0.1:8792/apps/anthropic` |
+| Moonshot AI (Kimi API) | OpenCode, Claude Code (Moonshot API, Kimi models) | `moonshot` (8793) | OpenAI-style `http://127.0.0.1:8793/v1`; Anthropic-style `http://127.0.0.1:8793/anthropic` |
+| Moonshot AI (Kimi Code) | Kimi Code CLI, OpenCode, Claude Code | `kimi-code` (8794) | Anthropic-style `http://127.0.0.1:8794/coding/` (Claude Code: `ANTHROPIC_BASE_URL`); OpenAI-style `http://127.0.0.1:8794/coding/v1` |
+| Mistral AI | OpenCode, Continue, Aider | `mistral` (8795) | OpenAI-style `http://127.0.0.1:8795/v1` |
+| xAI (Grok) | OpenCode, Continue (Grok) | `xai` (8796) | OpenAI-style `http://127.0.0.1:8796/v1` |
+| MiniMax | OpenCode, OpenAI-compatible clients, Claude Code | `minimax` (8797) | OpenAI-style `http://127.0.0.1:8797/v1`; Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8797/anthropic` |
+| Alibaba (Qwen Coding Plan, its own key) | Qwen Code, Claude Code | `qwen-coding` (8798) | OpenAI-style `http://127.0.0.1:8798/v1`; Anthropic-style `http://127.0.0.1:8798/apps/anthropic` |
+
+The starter entries use the global hosts. Several providers also have regional hosts (China, EU, US); put such a host into `upstream` of the entry yourself, from the vendor's documentation. Keys must match the host: a Qwen Coding Plan key works only on its own host, a Kimi Code key only on `api.kimi.ai`, and the Z.ai Coding Plan uses other paths on the same host (`/api/coding/paas/v4`). Aider, Cline, Continue and OpenCode have no entry of their own: point their provider at the entry of that provider (`OPENAI_API_BASE` and `ANTHROPIC_API_BASE` for Aider, the base URL field in the others). Limits: Codex with a ChatGPT login talks to the ChatGPT backend, not to the API host (`chatgpt_base_url` in `~/.codex/config.toml` only changes the login flow), and Gemini CLI uses `GOOGLE_GEMINI_BASE_URL` only with a `GEMINI_API_KEY` login: with a Google login or Vertex AI the proxy does not see the traffic. The hosts and paths come from vendors' documentation (December 2026) and were not tried against live accounts; check them if a request fails with 404 or 401.
 
 ```bash
-# terminal 1: Anthropic upstream
-ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8787
-# terminal 2: OpenAI upstream (no config file: an independent ad-hoc process)
-ailter -upstream https://api.openai.com -listen 127.0.0.1:8788
+# terminal 1: OpenAI upstream (same ports as in the starter config)
+ailter -upstream https://api.openai.com -listen 127.0.0.1:8787
+# terminal 2: Anthropic upstream (a second instance)
+ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8788
 
 # terminal 3: run the agent through the proxy
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
-OPENAI_BASE_URL=http://127.0.0.1:8788/v1 codex
+OPENAI_BASE_URL=http://127.0.0.1:8787/v1 codex
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 ```
 
 Check a new setup with `AILTER_MODE=dry_run` first, then look at the log or audit file. Agents that send requests through their own cloud (for example IDE assistants with a vendor backend) cannot be filtered this way: the proxy only sees traffic that goes to it.
@@ -259,7 +267,7 @@ ailter uninstall                             # stop and remove the tasks
 
 `install` needs no administrator rights: it creates a per-user task that runs `ailter serve` at **logon** (not at boot), restarts it after a crash and has no time limit. Use `-now` to start it immediately. Run it from the final location of `ailter.exe`; moving the file later requires running `install` again.
 
-- Config: `%APPDATA%\ailter\config.json`; created only if missing (with `{"default":{"log":{"path":"<log file>"}}}`, other settings default), never overwritten. Set `upstream` and the rest there. If an existing config has no `log.path`, `install` prints a hint to add it.
+- Config: `%APPDATA%\ailter\config.json`; created only if missing (the starter config: one entry per provider, see "Starter config"; `log.path` points to the log file), never overwritten. Adjust the entries there. If an existing config has no `log.path`, `install` prints a hint to add it.
 - Log: `%LOCALAPPDATA%\ailter\ailter.log` (`-log` changes it; it is written as `log.path` into a new config). It is rotated by size: 10 MB, 3 old files kept (`ailter.log.1` to `.3`); see `log.max_mb` and `log.keep`.
 - Afterwards point agents at `http://127.0.0.1:8787` (plus the usual path), see the table above. `status` shows whether the task exists and runs and queries `/_ailter/health`.
 - On other systems these commands print "install is only supported on Windows".
@@ -462,12 +470,26 @@ The file is a JSON object whose keys are config names, and each value holds the 
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
 | `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (shared by all configs of the process; off by default) |
 
-Config file location (the program has no fixed default, pass it with `-config`; these are the places the docs use):
+### Starter config
 
-| OS | Config file |
-|---|---|
-| Windows | `%APPDATA%\ailter\config.json` (created by `ailter install` if missing) |
-| Linux, macOS | `~/.config/ailter/config.json` (a convention, create it yourself) |
+The installers create the per-user config (see "Basics" for the path) when it is missing and never overwrite it; `ailter init [-config f] [-log f] [-status-port N]` does the same by hand on any OS. The new file has one config per provider, with `log.path` and, if you chose a status port, `status_listen` in `_default`:
+
+| Config | Listen | Upstream |
+|---|---|---|
+| `openai` | `127.0.0.1:8787` | `https://api.openai.com` |
+| `anthropic` | `127.0.0.1:8788` | `https://api.anthropic.com` |
+| `gemini` | `127.0.0.1:8789` | `https://generativelanguage.googleapis.com` |
+| `deepseek` | `127.0.0.1:8790` | `https://api.deepseek.com` |
+| `zai` | `127.0.0.1:8791` | `https://api.z.ai` |
+| `qwen` | `127.0.0.1:8792` | `https://dashscope-intl.aliyuncs.com` |
+| `moonshot` | `127.0.0.1:8793` | `https://api.moonshot.ai` |
+| `kimi-code` | `127.0.0.1:8794` | `https://api.kimi.ai` |
+| `mistral` | `127.0.0.1:8795` | `https://api.mistral.ai` |
+| `xai` | `127.0.0.1:8796` | `https://api.x.ai` |
+| `minimax` | `127.0.0.1:8797` | `https://api.minimax.io` |
+| `qwen-coding` | `127.0.0.1:8798` | `https://coding-intl.dashscope.aliyuncs.com` |
+
+The list comes from `internal/config/starter_providers.json` (embedded into the binary; edit it and rebuild to change the list). Ports count up from 8787 in the order of that file and skip the status port, so a status port inside this range moves the later entries by one. `serve` opens every entry, so delete the ones you do not use (an unused entry only holds a port). Add `modules`, `mode` and the rest per entry or in `_default`; see "Several configs in one file". Run `ailter serve -explain` to see the effective values.
 
 ### Examples
 
