@@ -839,16 +839,18 @@ task test:windows   # from WSL: run the tests as Windows processes
 task check          # vet + lint + race tests (what CI checks)
 ```
 
-Builds, the same as in the release (`scripts/build.sh`, also used by `.github/workflows/release.yml`): binaries go to `build/<os>_<arch>/`, archives to `dist/` (both are git-ignored). The version comes from the last git tag; `VERSION=1.2.3` overrides it, `NO_PACK=1` skips the archives (no `zip` needed).
+Builds, the same as in the release (`scripts/build.sh`, also used by `.github/workflows/release.yml`): only binaries, in `build/<os>_<arch>/` (git-ignored). The version comes from the last git tag; `VERSION=1.2.3` overrides it. The tasks nest: all, then OS, then platform, then one binary.
 
 ```bash
-task build:list                                  # os/arch targets
-task build:all                                   # everything: every OS and platform
-task build:os GOOS=windows                       # every platform of one OS
-task build:target GOOS=linux GOARCH=arm64        # one OS on one platform: all binaries and the archive (default: this machine)
-task build:one GOOS=windows GOARCH=amd64 BIN=ailter-tray   # one binary, no archive (BIN: ailter or ailter-tray)
-task build:clean                                 # remove build/ and dist/
+task build:all                           # everything: Windows, Linux, macOS
+task build:windows                       # one OS (also build:linux, build:macos)
+task build:windows:amd64                 # one platform of the OS (amd64 or arm64)
+task build:windows:amd64:ailter-tray     # one binary (ailter or ailter-tray; macOS has only ailter)
+task build:list                          # os/arch targets
+task build:clean                         # remove build/
 ```
+
+Archives like the release ones (tar.gz, zip for Windows) go to `build/dist/` with a separate task that builds first: `task pack`, `task pack GOOS=linux`, `task pack GOOS=linux GOARCH=arm64` (`zip` or `python3` is needed for Windows).
 
 The tray program exists for Windows and Linux only. The Windows installer is built from `build/windows_<arch>/` with Inno Setup 6 (see `installer/ailter.iss` for the `ISCC` command).
 

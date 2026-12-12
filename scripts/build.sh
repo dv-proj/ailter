@@ -6,7 +6,7 @@
 #   scripts/build.sh targets [GOOS]                         one "os/arch" per line
 #   scripts/build.sh matrix [GOOS]                          the same as a GitHub Actions matrix (JSON)
 #   scripts/build.sh build VERSION GOOS GOARCH [BIN]        binaries into build/<os>_<arch>/ (BIN: ailter or ailter-tray)
-#   scripts/build.sh pack VERSION GOOS GOARCH               archive from build/<os>_<arch>/ into dist/
+#   scripts/build.sh pack VERSION GOOS GOARCH               archive from build/<os>_<arch>/ into build/dist/
 #   scripts/build.sh all VERSION [GOOS [GOARCH]]            build + pack for every target, for one OS, or for one target
 #
 # Environment: NO_PACK=1 makes "all" build only (no archives, no zip needed).
@@ -81,8 +81,8 @@ cmd_pack() {
   has_tray "$goos" && files+=("ailter-tray${ext}")
   local f
   for f in "${files[@]}"; do [ -f "$dir/$f" ] || die "$dir/$f is missing (run build first)"; done
-  mkdir -p dist
-  abs="$(pwd)/dist"
+  mkdir -p build/dist
+  abs="$(pwd)/build/dist"
   name="ailter_${version}_${goos}_${goarch}"
   if [ "$goos" = windows ]; then
     rm -f "$abs/${name}.zip"
@@ -93,10 +93,10 @@ cmd_pack() {
     else
       die "zip or python3 is needed to make ${name}.zip (or set NO_PACK=1)"
     fi
-    echo "packed dist/${name}.zip"
+    echo "packed build/dist/${name}.zip"
   else
     tar -czf "$abs/${name}.tar.gz" -C "$dir" "${files[@]}"
-    echo "packed dist/${name}.tar.gz"
+    echo "packed build/dist/${name}.tar.gz"
   fi
 }
 

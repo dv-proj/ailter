@@ -838,16 +838,18 @@ task test:windows   # из WSL: тесты как процессы Windows
 task check          # vet + lint + тесты с -race (что проверяет CI)
 ```
 
-Сборка, такая же как в релизе (`scripts/build.sh`, его же использует `.github/workflows/release.yml`): бинарники попадают в `build/<os>_<arch>/`, архивы в `dist/` (обе папки в `.gitignore`). Версия берётся из последнего git-тега; `VERSION=1.2.3` её меняет, `NO_PACK=1` пропускает архивы (тогда `zip` не нужен).
+Сборка, такая же как в релизе (`scripts/build.sh`, его же использует `.github/workflows/release.yml`): только бинарники, в `build/<os>_<arch>/` (папка в `.gitignore`). Версия берётся из последнего git-тега; `VERSION=1.2.3` её меняет. Задачи вложены: всё, затем ОС, затем платформа, затем один бинарник.
 
 ```bash
-task build:list                                  # цели os/arch
-task build:all                                   # всё сразу: все ОС и платформы
-task build:os GOOS=windows                       # все платформы одной ОС
-task build:target GOOS=linux GOARCH=arm64        # одна ОС на одной платформе: все бинарники и архив (по умолчанию эта машина)
-task build:one GOOS=windows GOARCH=amd64 BIN=ailter-tray   # один бинарник без архива (BIN: ailter или ailter-tray)
-task build:clean                                 # удалить build/ и dist/
+task build:all                           # всё сразу: Windows, Linux, macOS
+task build:windows                       # одна ОС (также build:linux, build:macos)
+task build:windows:amd64                 # одна платформа ОС (amd64 или arm64)
+task build:windows:amd64:ailter-tray     # один бинарник (ailter или ailter-tray; для macOS только ailter)
+task build:list                          # цели os/arch
+task build:clean                         # удалить build/
 ```
+
+Архивы как в релизе (tar.gz, для Windows zip) кладёт в `build/dist/` отдельная задача, которая сначала собирает бинарники: `task pack`, `task pack GOOS=linux`, `task pack GOOS=linux GOARCH=arm64` (для Windows нужен `zip` или `python3`).
 
 Программа для значка в трее есть только для Windows и Linux. Установщик Windows собирается из `build/windows_<arch>/` в Inno Setup 6 (команда `ISCC` указана в `installer/ailter.iss`).
 

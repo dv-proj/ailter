@@ -15,5 +15,4 @@ tmp/
 
 # Local builds: binaries (scripts/build.sh) and release archives, installer output
 /build/
-/dist/
 ailter.exe

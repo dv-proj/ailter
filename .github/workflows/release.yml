@@ -100,7 +100,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*
+          path: build/dist/*
           if-no-files-found: error
 
   installer:
@@ -132,12 +132,12 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\build\windows_${{ matrix.goarch }}\ailter.exe /DSourceTrayExe=..\build\windows_${{ matrix.goarch }}\ailter-tray.exe /DOutDir=..\dist installer\ailter.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\build\windows_${{ matrix.goarch }}\ailter.exe /DSourceTrayExe=..\build\windows_${{ matrix.goarch }}\ailter-tray.exe /DOutDir=..\build\dist installer\ailter.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: installer-windows-${{ matrix.goarch }}
-          path: dist/*
+          path: build/dist/*
           if-no-files-found: error
 
   release:
@@ -148,10 +148,10 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
-          path: dist
+          path: build/dist
           merge-multiple: true
       - name: Контрольные суммы
-        run: cd dist && sha256sum * > SHA256SUMS.txt
+        run: cd build/dist && sha256sum * > SHA256SUMS.txt
       # Прежний черновик заменяется новым; при ручном запуске тег ставится на собранный коммит
       - name: Тег и черновик релиза
         env:
@@ -167,4 +167,4 @@ jobs:
             git tag -f "$TAG" "$GITHUB_SHA"
             git push -f origin "refs/tags/$TAG"
           fi
-          gh release create "$TAG" dist/* --draft --verify-tag --title "ailter $TAG" --generate-notes
+          gh release create "$TAG" build/dist/* --draft --verify-tag --title "ailter $TAG" --generate-notes
