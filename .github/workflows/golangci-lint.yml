@@ -9,7 +9,7 @@ on:
 
 env:
   # Правила - в .golangci.yml (если есть), иначе настройки по умолчанию
-  GOLANGCI_LINT_VERSION: v2.13.2
+  GOLANGCI_LINT_VERSION: v2.16.0
 
 jobs:
   golangci-lint:
