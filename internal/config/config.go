@@ -24,6 +24,7 @@ import (
 // Config is the JSON config file (spec 4.2).
 type Config struct {
 	Listen        string   `json:"listen"`
+	StatusListen  string   `json:"status_listen"`
 	AllowRemote   bool     `json:"allow_remote"`
 	Upstream      string   `json:"upstream"`
 	Mode          string   `json:"mode"`
@@ -142,11 +143,20 @@ type CustomConfig struct {
 	Allow         []string `json:"allow"`
 }
 
+// The status endpoint is opt-in: StatusOff (the default) means no listener.
+// SuggestedStatusListen is the address installers and docs propose when you
+// switch it on; the program itself never enables it.
+const (
+	SuggestedStatusListen = "127.0.0.1:8786"
+	StatusOff             = "off"
+)
+
 // Default returns the built-in defaults.
 func Default() *Config {
 	o := filter.DefaultOptions()
 	return &Config{
 		Listen:        "127.0.0.1:8787",
+		StatusListen:  StatusOff,
 		Upstream:      "https://api.z.ai",
 		Mode:          "enforce",
 		Restore:       true,
@@ -168,7 +178,7 @@ func Default() *Config {
 
 // Overrides are the command-line flags (empty = not set).
 type Overrides struct {
-	Config, Name, Listen, Upstream, Mode, LogLevel string
+	Config, Name, Listen, StatusListen, Upstream, Mode, LogLevel string
 }
 
 // Parse decodes one config document over the defaults and validates it.
@@ -235,6 +245,9 @@ func (c *Config) validate() error {
 	if c.AllowRemote {
 		c.warnings = append(c.warnings, "allow_remote is on: anyone who can reach the listen address can use the client's API key")
 	}
+	if err := c.validateStatusListen(); err != nil {
+		return err
+	}
 	up, err := url.Parse(c.Upstream)
 	if err != nil || up.Host == "" || (up.Scheme != "http" && up.Scheme != "https") {
 		return fmt.Errorf("config: upstream: %q needs an http(s) scheme and a host", c.Upstream)
@@ -282,6 +295,28 @@ func (c *Config) validate() error {
 		return err
 	}
 	return c.build()
+}
+
+// validateStatusListen checks status_listen: "off" or a loopback host:port
+// with a port in 1..65535 that differs from this config's listen address.
+func (c *Config) validateStatusListen() error {
+	if c.StatusListen == StatusOff {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(c.StatusListen)
+	if err != nil {
+		return fmt.Errorf("config: status_listen: %q: %v (use host:port or %q)", c.StatusListen, err, StatusOff)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("config: status_listen: bad port %q (must be 1..65535)", port)
+	}
+	if !isLoopbackHost(host) {
+		return fmt.Errorf("config: status_listen: %q is not a loopback address (127.0.0.1, ::1 or localhost): the status page shows upstream hosts and counters", c.StatusListen)
+	}
+	if listenOverlap(c.StatusListen, c.Listen) {
+		return fmt.Errorf("config: status_listen: %q is the same address as listen", c.StatusListen)
+	}
+	return nil
 }
 
 func (c *Config) validateNetwork() error {

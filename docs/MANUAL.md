@@ -39,6 +39,7 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). T
     - [Any OS without a service manager](#any-os-without-a-service-manager)
   - [Apply a config change](#apply-a-config-change)
   - [Commands and health check](#commands-and-health-check)
+  - [Status port and tray icon](#status-port-and-tray-icon)
   - [Troubleshooting](#troubleshooting)
 - [Configuration](#configuration)
   - [Basics](#basics)
@@ -233,7 +234,7 @@ The agent only needs a different base URL; the API key stays in the agent and pa
 ```bash
 # terminal 1: Anthropic upstream
 ailter -upstream https://api.anthropic.com -listen 127.0.0.1:8787
-# terminal 2: OpenAI upstream (a second instance)
+# terminal 2: OpenAI upstream (no config file: an independent ad-hoc process)
 ailter -upstream https://api.openai.com -listen 127.0.0.1:8788
 
 # terminal 3: run the agent through the proxy
@@ -250,9 +251,10 @@ Check a new setup with `AILTER_MODE=dry_run` first, then look at the log or audi
 #### Windows
 
 ```
-ailter install [-config f] [-log f] [-now]   # register a Task Scheduler task "ailter"
+ailter install [-config f] [-log f] [-now]   # register a Task Scheduler task "ailter" (and "ailter-tray" when the icon program is present)
+ailter install -tray-only [-now]             # register only the tray icon task
 ailter status [-config f]                    # installed / running / health check
-ailter uninstall                             # stop and remove the task
+ailter uninstall                             # stop and remove the tasks
 ```
 
 `install` needs no administrator rights: it creates a per-user task that runs `ailter serve` at **logon** (not at boot), restarts it after a crash and has no time limit. Use `-now` to start it immediately. Run it from the final location of `ailter.exe`; moving the file later requires running `install` again.
@@ -343,7 +345,7 @@ Run it in the background from a shell and set `log.path`, because nothing collec
 nohup ailter serve -config ~/.config/ailter/config.json >/dev/null 2>&1 &
 ```
 
-To start it at login, put that line in your shell profile (`~/.profile` or `~/.zshrc`). Avoid starting a second copy: the port is taken by the first one.
+To start it at login, put that line in your shell profile (`~/.profile` or `~/.zshrc`). Do not start a second copy: when the service runs, `serve` from the same ports fails to bind (and, with `status_listen` set, refuses to start because the status port answers). Several upstreams belong in one config file, one process serves them all.
 
 ### Apply a config change
 
@@ -373,7 +375,7 @@ Optional on Linux: add `ExecStartPre=%h/.local/bin/ailter serve -check -config %
 ### Commands and health check
 
 ```
-ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-status-listen addr] [-check] [-explain]
 ailter scan [-config f] [-name n] [-json] [-show] [file]     # redacted text to stdout, findings table to stderr
 ailter check-config [-config f] [-name n]                    # validate; print the effective config with defaults
 ailter version                                               # the version (also -version)
@@ -384,11 +386,58 @@ ailter help                                                  # all commands (als
 - Exit codes: 0 ok, 1 runtime error (including a port that is already in use and `install`/`uninstall`/`status` on a non-Windows OS), 2 config or flag error, 3 (`scan` only) something would be blocked.
 - Without a subcommand the program runs `serve`.
 - `-check` validates the config together with the flags and environment exactly as `serve` would at start (including the regexes and the `network` block), prints `config ok` and exits with 0, or with 2 and the field name. It does not listen and does not open the log or audit files. Use it before a restart or as `ExecStartPre` in a service.
-- `GET /_ailter/health` returns `200 {"status":"ok"}` and is never forwarded.
+- `GET /_ailter/health` on a proxy port returns `200 {"status":"ok"}` and is never forwarded. The separate status port (next section) has the same path.
+
+### Status port and tray icon
+
+Every `ailter serve` process that runs from a config file (all configs of the file together) can also open one small **status port**. It is **off by default**; `127.0.0.1:8786` is only the value the installers and examples suggest. It answers two GET paths and nothing else:
+
+| Path | Answer |
+|---|---|
+| `/_ailter/health` | `200 {"status":"ok"}` |
+| `/_ailter/status` | JSON: `version`, `pid`, `started`, `uptime_s` and, for every config, `name`, `listen`, `upstream` (a password in the URL is shown as `***`), `mode`, `requests`, `redacted`, `blocked`, `errors`, `last_request` |
+
+```bash
+curl http://127.0.0.1:8786/_ailter/status
+```
+
+The counters start at zero when the process starts. `requests` counts requests with a body that were scanned, `redacted` the values that were replaced, `blocked` the requests rejected by a `block` action (403), `errors` the requests that failed in scanning or toward the upstream. Request content is never stored or shown.
+
+Setting: `status_listen` in a config (also `-status-listen`, `AILTER_STATUS_LISTEN`), off by default. It must be a loopback address (`127.0.0.1`, `::1` or `localhost`) with a port, and must differ from every `listen`. `"off"` switches it off explicitly (useful in `_default`). The port is shared by all configs of the process, so set it once, best in `_default`; different values in two configs are a config error. Without `status_listen` there is no status port. One `ailter` per user is expected: when another ailter already answers on the status port, `serve` exits with code 1 and a message. If some other program holds the port, the proxy still starts and writes a warning.
+
+To enable the monitor by hand, add the line to the config (then restart ailter):
+
+```json
+{
+  "_default": { "status_listen": "127.0.0.1:8786" }
+}
+```
+
+#### Tray icon
+
+`ailter-tray` is a separate small program that shows an icon in the notification area (Windows) or the system tray (Linux desktops) and polls the status port every 5 seconds:
+
+- the icon is green when ailter runs, grey when it does not answer, amber when some config is in `dry_run`;
+- the tooltip is a one-line summary ("ailter: 2 upstreams, 41 redacted");
+- the menu lists every config (`name  listen -> upstream host  N req, M redacted`, blocked and errors only when not zero), then "Open log", "Open config", "Start proxy" (when stopped) and "Quit tray". Quitting the tray never stops the proxy.
+
+Flags: `-status` (URL or `host:port`, env `AILTER_STATUS_ADDR`; without it the address is taken from `status_listen` of the config, and `http://127.0.0.1:8786` is used only when no config is known), `-interval` (default `5s`), `-config`, `-log` (the log file to open; otherwise taken from the config), `-ailter` (path of `ailter`, default: next to the tray), `-start` (start `ailter serve` without a console window if nothing answers), `-version`.
+
+Where it is: the Windows zip and installers and the Linux `tar.gz` contain `ailter-tray`. There is no macOS build yet (the menu bar needs a native toolchain). Linux needs a desktop that shows tray icons (StatusNotifier: KDE, GNOME with the AppIndicator extension, XFCE, and so on). On a server, without `DISPLAY` or `WAYLAND_DISPLAY`, and in WSL the tray prints "no graphical session, nothing to do" and exits with 0, so it is safe to put in any autostart.
+
+When the config exists and `status_listen` is off, the tray does not poll: the header reads "ailter: status port is off (set status_listen in the config)", the icon is grey, and "Open config" still works.
+
+How it is installed:
+
+- **Status port question:** when you choose the tray icon, the scripts ask `Status port for the tray icon [8786]:` (Enter means 8786; `AILTER_STATUS_PORT=N` answers in advance; without a terminal 8786 is used). The Windows installer has a wizard page "Status port" (default 8786, shown when the tray task is ticked); silent installs take `/STATUSPORT=N`. A new config gets `status_listen`; an existing config is never edited, a hint with the exact line to add is printed instead.
+
+- **Windows:** the installer has a checkbox "Show the ailter icon in the notification area at logon". The PowerShell script asks the same question (`AILTER_TRAY=1` or `0` answers in advance; it is asked only when you did not choose to run ailter at logon, because that choice registers the icon as well). `ailter install` registers a second logon task `ailter-tray` when `ailter-tray.exe` is next to `ailter.exe`; `ailter install -tray-only` registers only the icon. `ailter install ... -status-port N` creates a missing config with `"status_listen":"127.0.0.1:N"` (also with `-tray-only`); an existing config is not edited, the command prints the line to add. `ailter uninstall` removes both tasks, `ailter status` shows both. The tray task does not start the proxy: the task `ailter` does.
+- **Linux:** `install.sh` puts `ailter-tray` next to `ailter`. In a graphical session (not WSL) it asks "Show the ailter icon in the system tray (starts at login)? [y/N]" (`AILTER_TRAY=1` or `0` answers in advance) and writes `~/.config/autostart/ailter-tray.desktop`. `uninstall.sh` removes the file and stops the tray.
+- **By hand:** run `ailter-tray` (add `-start` if it should also start `ailter serve` without a console window). To start it at login, put it into your desktop's autostart.
 
 ### Troubleshooting
 
-- Check that it runs: open `http://127.0.0.1:8787/_ailter/health` (or `curl` it). It must answer `200 {"status":"ok"}`. On Windows `ailter status` does this too.
+- Check that it runs: open `http://127.0.0.1:8787/_ailter/health` (use your `listen`), or the status port `http://127.0.0.1:8786/_ailter/health` if you enabled `status_listen` (or `curl` it). It must answer `200 {"status":"ok"}`. On Windows `ailter status` does this too.
 - The port is already in use: another process (often a second `ailter`) holds `127.0.0.1:8787`. Stop it or set another `listen` (`-listen`).
 - Exit code 2 at start: a config error. The message names the field (unknown field or invalid value). Run `ailter serve -check -config <file>` (it checks every config of the file).
 - `403` with `ailter_blocked`: a module with action `block` matched. The message names the entity and the JSON path, never the value. Use `AILTER_MODE=dry_run` to see findings, or change the module action or `allow` list.
@@ -400,7 +449,7 @@ ailter help                                                  # all commands (als
 
 ### Basics
 
-Precedence: flag > environment > config file > built-in defaults. The file comes from `-config` or `AILTER_CONFIG`; without one the defaults are used. Unknown fields and any invalid value stop the process with exit code 2 and a message that names the field.
+Precedence: flag > environment > config file > built-in defaults. The file comes from `-config`, then `AILTER_CONFIG`, then the per-user file when it exists: `%APPDATA%\ailter\config.json` on Windows, `~/.config/ailter/config.json` on Linux and macOS (`$XDG_CONFIG_HOME/ailter/config.json` when set). The installers, `ailter install`, `ailter status` and the tray use the same file. Without any file the defaults are used and the status port is off. Unknown fields and any invalid value stop the process with exit code 2 and a message that names the field.
 
 The file is a JSON object whose keys are config names, and each value holds the config fields (examples below). The reserved key `_default` holds values shared by all configs, see "Several configs in one file". The fields below are those inside one config.
 
@@ -411,6 +460,7 @@ The file is a JSON object whose keys are config names, and each value holds the 
 | `-upstream` | `AILTER_UPSTREAM` | `upstream` |
 | `-mode` | `AILTER_MODE` | `mode` |
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
+| `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (shared by all configs of the process; off by default) |
 
 Config file location (the program has no fixed default, pass it with `-config`; these are the places the docs use):
 
@@ -733,9 +783,10 @@ These are limits of the current version that are rare or hard to remove. Each on
 - **Numbers come back as strings.** A JSON integer of 10 or more digits that was redacted goes upstream as a string (`"[PHONE_1]"`). The response restores the digits, but the field stays a string, so a tool that expects a number may get another type. `min_digits` does not apply to JSON numbers: an integer shorter than 10 digits is never scanned.
 - **Unquoted `key=value` secrets.** `DB_PASSWORD=correct horse battery staple` (a value with spaces and no quotes) is cut at the first word or not found; a value shorter than 8 characters is not found. Quote the value or add a `custom` entity.
 - **Base64 blobs.** A string of 256 or more base64 characters is skipped as a blob, except under a secret key or when it decodes to a PEM block. A secret that is base64-encoded in some other way (a token inside an encoded JSON file) is not found.
-- **Console window of the background task (Windows).** The task made by `install` runs a console program. Task Scheduler marks the task hidden, which hides it in the Task Scheduler window, not the console, so a console window may stay open after logon. Closing that window stops the proxy. This was not verified on every Windows version.
+- **Console window of the background task (Windows).** The task made by `install` runs a console program. Task Scheduler marks the task hidden, which hides it in the Task Scheduler window, not the console, so a console window may stay open after logon. Closing that window stops the proxy. Since 0.5.3 the task runs `ailter serve ... -hide-console` (a hidden flag that hides the console when the process owns it), so the window should disappear right after start; a short flash is still possible. Tasks made by older versions keep the console until you run `ailter install` again. This was not verified on every Windows version.
 - **Version-like strings.** A four-part number such as `1.2.3.4` is read as an IP address when the `ip` module is on. The shared address space `100.64.0.0/10` is treated as private and kept.
 - **Responses API streams.** Placeholders split across `delta` events of the OpenAI Responses API (Codex CLI) are restored. This was tested on recorded event shapes, not on a real client. Interleaved streams of the same event type share one buffer.
+- **Tray icon.** It needs `status_listen` in the config, otherwise it shows that the status port is off. The icon and menu were checked only through unit tests and a cross-build, not yet on a real desktop. There is no tray for macOS. On Linux it needs a desktop environment with StatusNotifier support.
 
 ## Limits
 

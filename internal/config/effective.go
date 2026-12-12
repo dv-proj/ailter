@@ -30,6 +30,7 @@ type effCustom struct {
 
 type effective struct {
 	Listen        string               `json:"listen"`
+	StatusListen  string               `json:"status_listen"`
 	AllowRemote   bool                 `json:"allow_remote"`
 	Upstream      string               `json:"upstream"`
 	Mode          string               `json:"mode"`
@@ -58,7 +59,7 @@ func nz(s []string) []string {
 // Effective returns the config with every default filled in, as indented JSON.
 func (c *Config) Effective() ([]byte, error) {
 	e := effective{
-		Listen: c.Listen, AllowRemote: c.AllowRemote, Upstream: c.Upstream, Mode: c.Mode,
+		Listen: c.Listen, StatusListen: c.StatusListen, AllowRemote: c.AllowRemote, Upstream: c.Upstream, Mode: c.Mode,
 		Restore: c.Restore, Placeholder: c.Placeholder, MaxBodyMB: c.MaxBodyMB,
 		ScanTimeoutMS: c.ScanTimeoutMS, CacheMB: c.CacheMB, Allow: nz(c.Allow), Exclude: nz(c.Exclude),
 		JSON: c.JSON, Log: c.Log, Audit: c.Audit,

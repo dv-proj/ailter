@@ -3,4 +3,4 @@
 package main
 
 // newScheduler returns nil: Task Scheduler exists only on Windows.
-func newScheduler() scheduler { return nil }
+func newScheduler(name string) scheduler { return nil }

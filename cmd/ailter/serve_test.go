@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -29,7 +30,7 @@ func TestServeAllTwoConfigs(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, "ailter.log"))
 	auditPath := filepath.ToSlash(filepath.Join(dir, "audit.jsonl"))
-	body := fmt.Sprintf(`{"_default":{"upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
+	body := fmt.Sprintf(`{"_default":{"status_listen":"off","upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
 		"a":{"listen":"127.0.0.1:0"},"b":{"listen":"127.0.0.1:0"}}`, up.URL, logPath, auditPath)
 	cfgFile := filepath.Join(dir, "c.json")
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
@@ -92,7 +93,7 @@ func TestServeAllListenFailureLogged(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, "ailter.log"))
 	cfgFile := filepath.Join(dir, "c.json")
-	body := fmt.Sprintf(`{"a":{"listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
+	body := fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
 		l.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, "audit.jsonl")))
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -116,16 +117,16 @@ func TestDoStatus(t *testing.T) {
 	defer srv.Close()
 	cfg := writeCfg(t, fmt.Sprintf(`{"a":{"listen":%q}}`, "127.0.0.1:1"))
 	var out, errb bytes.Buffer
-	code := doStatus(&fakeSched{exist: true}, installOpts{config: cfg}, &out, &errb, noEnv)
+	code := doStatus(taskSet{main: &fakeSched{exist: true}}, installOpts{config: cfg}, &out, &errb, noEnv)
 	if code != exitOK || !strings.Contains(out.String(), "installed: yes") || !strings.Contains(out.String(), "running: no") {
 		t.Errorf("code %d\n%s%s", code, out.String(), errb.String())
 	}
 	out.Reset()
-	doStatus(&fakeSched{}, installOpts{config: cfg}, &out, &errb, noEnv)
+	doStatus(taskSet{main: &fakeSched{}}, installOpts{config: cfg}, &out, &errb, noEnv)
 	if !strings.Contains(out.String(), "installed: no") {
 		t.Errorf("%s", out.String())
 	}
-	if code := doStatus(&fakeSched{}, installOpts{config: filepath.Join(t.TempDir(), "none.json")}, &out, &errb, noEnv); code != exitConfig {
+	if code := doStatus(taskSet{main: &fakeSched{}}, installOpts{config: filepath.Join(t.TempDir(), "none.json")}, &out, &errb, noEnv); code != exitConfig {
 		t.Errorf("missing config: %d", code)
 	}
 }
@@ -198,5 +199,228 @@ func TestExplainMasksUpstream(t *testing.T) {
 	code, out, _ := runCLI(t, "", nil, "-explain", "-config", cfg)
 	if code != 0 || strings.Contains(out, "user:secret") || !strings.Contains(out, "***@api.example.com") {
 		t.Errorf("%d\n%s", code, out)
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().String()
+}
+
+type statusDoc struct {
+	Version string `json:"version"`
+	PID     int    `json:"pid"`
+	Started string `json:"started"`
+	UptimeS int    `json:"uptime_s"`
+	Configs []struct {
+		Name, Listen, Upstream, Mode string
+		Requests, Redacted           int64
+		Blocked, Errors              int64
+		LastRequest                  string `json:"last_request"`
+	} `json:"configs"`
+}
+
+func getStatus(t *testing.T, addr string) statusDoc {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/_ailter/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var d statusDoc
+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("status %d: %v", resp.StatusCode, err)
+	}
+	return d
+}
+
+func startServe(t *testing.T, cfgs []*config.Config, errb *bytes.Buffer) (addrs []net.Addr, stop func() int) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready := make(chan []net.Addr, 1)
+	done := make(chan int, 1)
+	go func() { done <- serveAll(ctx, cfgs, errb, func(a []net.Addr) { ready <- a }) }()
+	select {
+	case addrs = <-ready:
+	case code := <-done:
+		t.Fatalf("serveAll exited early: %d %s", code, errb.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("not ready")
+	}
+	return addrs, func() int {
+		cancel()
+		select {
+		case code := <-done:
+			return code
+		case <-time.After(10 * time.Second):
+			t.Fatal("no shutdown")
+			return -1
+		}
+	}
+}
+
+func TestServeAllStatusEndpoint(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, _ = w.Write(b)
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+	statusAddr := freeAddr(t)
+	logPath := filepath.ToSlash(filepath.Join(dir, "ailter.log"))
+	body := fmt.Sprintf(`{"_default":{"status_listen":%q,"upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
+		"a":{"listen":"127.0.0.1:0"},"b":{"listen":"127.0.0.1:0","mode":"dry_run","modules":{"token":"block"}}}`,
+		statusAddr, strings.Replace(up.URL, "http://", "http://user:pw@", 1), logPath, filepath.ToSlash(filepath.Join(dir, "audit.jsonl")))
+	cfgFile := filepath.Join(dir, "c.json")
+	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	addrs, stop := startServe(t, cfgs, &errb)
+	d := getStatus(t, statusAddr)
+	if d.Version != buildVersion() || d.PID != os.Getpid() || len(d.Configs) != 2 || d.Started == "" {
+		t.Fatalf("%+v", d)
+	}
+	if _, err := time.Parse(time.RFC3339, d.Started); err != nil {
+		t.Error(err)
+	}
+	a, b := d.Configs[0], d.Configs[1]
+	if a.Name != "a" || b.Name != "b" || a.Listen != addrs[0].String() || b.Listen != addrs[1].String() ||
+		a.Mode != "enforce" || b.Mode != "dry_run" || a.LastRequest != "" ||
+		strings.Contains(a.Upstream, "pw") || !strings.Contains(a.Upstream, "***@") {
+		t.Errorf("entries: %+v", d.Configs)
+	}
+	post := func(addr net.Addr, text string) int {
+		resp, err := http.Post("http://"+addr.String()+"/v1/x", "application/json", strings.NewReader(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	post(addrs[0], `{"m":"mail ivan@example.com and petr@example.com"}`)
+	post(addrs[0], `{"m":"nothing"}`)
+	post(addrs[1], `{"m":"mail ivan@example.com"}`)
+	d = getStatus(t, statusAddr)
+	a, b = d.Configs[0], d.Configs[1]
+	if a.Requests != 2 || a.Redacted != 2 || a.Blocked != 0 || a.Errors != 0 || a.LastRequest == "" {
+		t.Errorf("a: %+v", a)
+	}
+	if b.Requests != 1 || b.Redacted != 0 || b.LastRequest == "" { // dry_run replaces nothing
+		t.Errorf("b: %+v", b)
+	}
+	resp, err := http.Post("http://"+statusAddr+"/_ailter/status", "text/plain", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 405 {
+		t.Errorf("POST: %d", resp.StatusCode)
+	}
+	if code := stop(); code != exitOK {
+		t.Errorf("exit %d: %s", code, errb.String())
+	}
+	if _, err := http.Get("http://" + statusAddr + "/_ailter/health"); err == nil {
+		t.Error("status listener still open after shutdown")
+	}
+	lg, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(lg), "status="+statusAddr) {
+		t.Errorf("started line lacks the status address:\n%s", lg)
+	}
+}
+
+func TestServeAllStatusPortBusy(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) }))
+	defer up.Close()
+	dir := t.TempDir()
+	logPath := filepath.ToSlash(filepath.Join(dir, "ailter.log"))
+	cfgFile := filepath.Join(dir, "c.json")
+	body := fmt.Sprintf(`{"a":{"listen":"127.0.0.1:0","upstream":%q,"status_listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
+		up.URL, busy.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, "audit.jsonl")))
+	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	addrs, stop := startServe(t, cfgs, &errb)
+	resp, err := http.Post("http://"+addrs[0].String()+"/v1/x", "application/json", strings.NewReader(`{"m":"mail ivan@example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(rb), "[EMAIL_1]") {
+		t.Errorf("proxy: %d %s", resp.StatusCode, rb)
+	}
+	if code := stop(); code != exitOK {
+		t.Errorf("exit %d", code)
+	}
+	lg, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(lg), "status listener not started") || !strings.Contains(string(lg), "ailter started") || strings.Contains(string(lg), "status="+busy.Addr().String()) {
+		t.Errorf("log:\n%s", lg)
+	}
+	if !strings.Contains(errb.String(), "status listener") {
+		t.Errorf("stderr lacks the warning: %q", errb.String())
+	}
+}
+
+func TestServeAllStatusOff(t *testing.T) {
+	cfgs, err := config.LoadAll(config.Overrides{Listen: "127.0.0.1:0", StatusListen: "off"}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	_, stop := startServe(t, cfgs, &errb)
+	if code := stop(); code != exitOK || strings.Contains(errb.String(), "status") {
+		t.Errorf("exit %d: %s", code, errb.String())
+	}
+}
+
+func TestServeAllRefusesSecondInstance(t *testing.T) {
+	status := freeAddr(t)
+	first, err := config.LoadAll(config.Overrides{Listen: "127.0.0.1:0", StatusListen: status}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	_, stop := startServe(t, first, &errb)
+	defer stop()
+	second, err := config.LoadAll(config.Overrides{Listen: "127.0.0.1:0", StatusListen: status}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb2 bytes.Buffer
+	if code := serveAll(context.Background(), second, &errb2, nil); code != exitRuntime || !strings.Contains(errb2.String(), "already running") {
+		t.Errorf("exit %d: %s", code, errb2.String())
+	}
+}
+
+func TestAilterAnswers(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "hello") }))
+	defer other.Close()
+	if ailterAnswers(strings.TrimPrefix(other.URL, "http://")) {
+		t.Error("a foreign server is not ailter")
+	}
+	if ailterAnswers(freeAddr(t)) || ailterAnswers("127.0.0.1:0") || ailterAnswers("bad") {
+		t.Error("nothing listens")
 	}
 }

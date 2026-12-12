@@ -1,0 +1,124 @@
+// Command ailter-tray shows a system tray icon with the state of the ailter
+// proxy: running or stopped, its upstreams and counters.
+//
+// On Windows build it as a GUI program, so that it has no console window:
+//
+//	go build -ldflags "-H windowsgui" ./cmd/ailter-tray
+//
+// A GUI program has no stderr; pass -debug-log <file> to get diagnostics.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+
+	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/tray"
+)
+
+// version is set at build time: -ldflags "-X main.version=1.2.3".
+var version = "dev"
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	opts, err := tray.ParseOptions(args, realEnv(), stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(stderr, "ailter-tray:", err)
+		return 2
+	}
+	if opts.Version {
+		fmt.Fprintln(stdout, "ailter-tray", version)
+		return 0
+	}
+
+	logOut := io.Writer(stderr)
+	if opts.DebugLog != "" {
+		f, err := os.OpenFile(opts.DebugLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			fmt.Fprintln(stderr, "ailter-tray: debug log:", err)
+			return 1
+		}
+		defer f.Close()
+		logOut = f
+	} else if runtime.GOOS == "windows" {
+		logOut = io.Discard
+	}
+	log.SetFlags(log.LstdFlags)
+	log.SetOutput(&tray.LogFilter{W: logOut})
+	log.SetPrefix("ailter-tray: ")
+
+	if hl, why := tray.Headless(runtime.GOOS, os.Getenv, os.ReadFile); hl {
+		fmt.Fprintln(stderr, "ailter-tray: no graphical session, nothing to do")
+		if opts.DebugLog != "" {
+			log.Printf("headless: %s", why)
+		}
+		return 0
+	}
+
+	lock, err := tray.AcquireLock(os.Getenv("XDG_RUNTIME_DIR"))
+	if errors.Is(err, tray.ErrAlreadyRunning) {
+		log.Print("another instance is running, exiting")
+		return 0
+	}
+	if err != nil {
+		// Not fatal: better two trays than none.
+		log.Printf("single-instance lock: %v", err)
+	}
+	defer lock.Release()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	log.Printf("starting: status=%s config=%q log=%q ailter=%q", opts.Status, opts.Config, opts.Log, opts.Ailter)
+	runUI(ctx, opts)
+	return 0
+}
+
+func realEnv() tray.Env {
+	home, _ := os.UserHomeDir()
+	exe, _ := os.Executable()
+	return tray.Env{
+		GOOS:     runtime.GOOS,
+		Getenv:   os.Getenv,
+		Home:     home,
+		Exe:      exe,
+		Exists:   fileExists,
+		LookPath: exec.LookPath,
+		LogFromConfig: func(path string) (string, error) {
+			all, err := config.LoadAll(config.Overrides{Config: path}, os.Getenv)
+			if err != nil {
+				return "", err
+			}
+			if len(all) == 0 || all[0].Log.Path == "" {
+				return "", errors.New("no log.path")
+			}
+			return all[0].Log.Path, nil
+		},
+		StatusFromConfig: func(path string) (string, error) {
+			all, err := config.LoadAll(config.Overrides{Config: path}, os.Getenv)
+			if err != nil {
+				return "", err
+			}
+			if len(all) == 0 {
+				return "", errors.New("no config")
+			}
+			return all[0].StatusListen, nil
+		},
+	}
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}

@@ -5,6 +5,12 @@
 #   AILTER_INSTALL_DIR  target directory (default: %LOCALAPPDATA%\ailter)
 #   AILTER_AUTOSTART    1: also run "ailter install -now" (start at logon); 0: never ask, skip;
 #                       unset: ask in an interactive session (default answer: no)
+#   AILTER_TRAY         1: show the ailter icon in the notification area at logon (ailter install -tray-only -now);
+#                       0: never ask, skip; unset: ask in an interactive session (default answer: no).
+#                       Only used when the logon task is not set up: "ailter install -now" registers the tray task too
+#   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon (ailter install -status-port N):
+#                       a new config gets "status_listen": "127.0.0.1:N". Answers the question in advance; unset: asked
+#                       when the tray icon is chosen in an interactive session (default 8786)
 #   AILTER_NO_PATH      set to 1 to leave the user PATH untouched
 #   AILTER_BASE_URL     release download base (default: https://github.com/dv-proj/ailter/releases)
 $ErrorActionPreference = 'Stop'
@@ -13,6 +19,45 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 
 # throw, not exit: with "irm | iex" an exit would close the user's PowerShell window
 function Fail($msg) { throw "install: $msg" }
+
+function Test-StatusPort($s) {
+  $n = 0
+  return (($s -match '^[0-9]{1,5}$') -and [int]::TryParse($s, [ref]$n) -and $n -ge 1 -and $n -le 65535)
+}
+
+function Test-Interactive {
+  try { return ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) } catch { return $false }
+}
+
+# The status port for the tray icon: the env value; else (when $ask) the answer, 3 tries, else 8786; else $null.
+function Get-StatusPort($ask) {
+  if ($envPort) { return $envPort }
+  if (-not $ask) { return $null }
+  $port = 8786
+  if (Test-Interactive) {
+    $port = $null
+    for ($i = 0; $i -lt 3 -and -not $port; $i++) {
+      $answer = ''
+      try { $answer = (Read-Host 'Status port for the tray icon [8786]').Trim() } catch {}
+      if (-not $answer) { $port = 8786 }
+      elseif (Test-StatusPort $answer) { $port = [int]$answer }
+      else { Write-Host "Not a port number (1..65535): $answer" }
+    }
+    if (-not $port) { Write-Warning 'no valid port entered, using 8786'; $port = 8786 }
+  }
+  try {
+    $busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+      Where-Object { $_.Port -eq $port }
+    if ($busy) { Write-Warning "port $port is already in use; pick another one in the config (status_listen)" }
+  } catch {}
+  return $port
+}
+
+$envPort = $null
+if ($env:AILTER_STATUS_PORT) {
+  if (-not (Test-StatusPort $env:AILTER_STATUS_PORT)) { Fail "AILTER_STATUS_PORT must be an integer from 1 to 65535, got: $($env:AILTER_STATUS_PORT)" }
+  $envPort = [int]$env:AILTER_STATUS_PORT
+}
 
 $base = if ($env:AILTER_BASE_URL) { $env:AILTER_BASE_URL } else { 'https://github.com/dv-proj/ailter/releases' }
 $dir = if ($env:AILTER_INSTALL_DIR) { $env:AILTER_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ailter' }
@@ -54,10 +99,18 @@ try {
   if ($want -ne $got) { Fail "checksum mismatch for $name" }
 
   $exe = Join-Path $dir 'ailter.exe'
-  # An existing logon task is stopped so the exe is not locked, and registered again afterwards.
+  # Existing logon tasks are stopped so the exes are not locked, and registered again afterwards.
   $hadTask = $false
+  $hadTray = $false
   try { schtasks.exe /Query /TN ailter *> $null; $hadTask = ($LASTEXITCODE -eq 0) } catch {}
+  try { schtasks.exe /Query /TN ailter-tray *> $null; $hadTray = ($LASTEXITCODE -eq 0) } catch {}
   if (Test-Path $exe) { & $exe uninstall 2>&1 | Out-Null }
+  # a tray that is not (or no longer) a task would lock ailter-tray.exe: stop ours only
+  $trayExe = Join-Path $dir 'ailter-tray.exe'
+  try {
+    Get-Process -Name 'ailter-tray' -ErrorAction SilentlyContinue |
+      Where-Object { $_.Path -eq $trayExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+  } catch {}
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Expand-Archive -Force -Path (Join-Path $tmp $name) -DestinationPath $dir
 } finally {
@@ -91,4 +144,34 @@ else {
     Write-Host 'To run ailter at logon: set AILTER_AUTOSTART=1 and run this script again, or run: ailter install -now'
   }
 }
-if ($autostart) { & $exe install -now }
+if ($autostart) {
+  # registers the tray task as well when ailter-tray.exe is next to ailter.exe
+  $installArgs = @('install', '-now')
+  if (Test-Path $trayExe) {
+    $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
+    if ($port) { $installArgs += @('-status-port', [string]$port) }
+  }
+  & $exe @installArgs
+} elseif (Test-Path $trayExe) {
+  $tray = $false
+  if ($hadTray -or $env:AILTER_TRAY -eq '1') { $tray = $true }   # an upgrade keeps an existing tray task
+  elseif ($env:AILTER_TRAY -eq '0') { $tray = $false }
+  else {
+    $interactive = $false
+    try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
+    if ($interactive) {
+      try {
+        $answer = Read-Host 'Show the ailter icon in the notification area (system tray)? [y/N]'
+        $tray = ($answer -match '^\s*(y|yes|д|да)\s*$')
+      } catch {}
+    } else {
+      Write-Host 'To show the tray icon at logon: set AILTER_TRAY=1 and run this script again, or run: ailter install -tray-only -now'
+    }
+  }
+  if ($tray) {
+    $installArgs = @('install', '-tray-only', '-now')
+    $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
+    if ($port) { $installArgs += @('-status-port', [string]$port) }
+    & $exe @installArgs
+  }
+}

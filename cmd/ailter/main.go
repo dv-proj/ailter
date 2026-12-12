@@ -25,6 +25,7 @@ import (
 	"github.com/dv-proj/ailter/internal/logfile"
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/status"
 )
 
 // Exit codes.
@@ -87,10 +88,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage:
-  ailter [serve] [-config f] [-listen addr] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
+  ailter [serve] [-config f] [-listen addr] [-status-listen addr|off] [-upstream url] [-mode enforce|dry_run] [-log-level l] [-name n] [-check] [-explain]
   ailter scan [-config f] [-name n] [-json] [-show] [file]   (no file or "-": read stdin)
   ailter check-config [-config f] [-name n]
-  ailter install [-config f] [-log f] [-now]   (Windows: run at logon via Task Scheduler)
+  ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N]   (Windows: run at logon via Task Scheduler)
   ailter uninstall
   ailter status [-config f]
   ailter version                               (also -version)
@@ -107,13 +108,30 @@ func newLogger(c config.LogConfig, w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, opts))
 }
 
+// takeHideConsole removes the hidden -hide-console switch (written by
+// "ailter install" into the logon task) from args. It is not a registered
+// flag, so it stays out of the usage text.
+func takeHideConsole(args []string) (rest []string, hide bool) {
+	for _, a := range args {
+		switch a {
+		case "-hide-console", "--hide-console", "-hide-console=true", "--hide-console=true":
+			hide = true
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return rest, hide
+}
+
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	args, hide := takeHideConsole(args)
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o config.Overrides
 	fs.StringVar(&o.Config, "config", "", "path to the JSON config (env AILTER_CONFIG)")
 	fs.StringVar(&o.Name, "name", "", "run only this named config of the file")
 	fs.StringVar(&o.Listen, "listen", "", "listen address (env AILTER_LISTEN)")
+	fs.StringVar(&o.StatusListen, "status-listen", "", "status endpoint address, loopback host:port, or off (env AILTER_STATUS_LISTEN)")
 	fs.StringVar(&o.Upstream, "upstream", "", "upstream base URL (env AILTER_UPSTREAM)")
 	fs.StringVar(&o.Mode, "mode", "", "enforce or dry_run (env AILTER_MODE)")
 	fs.StringVar(&o.LogLevel, "log-level", "", "debug, info, warn or error (env AILTER_LOG_LEVEL)")
@@ -143,7 +161,11 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveAll(ctx, cfgs, stderr, nil)
+	var ready func([]net.Addr)
+	if hide {
+		ready = func([]net.Addr) { hideConsole() } // after the startup log lines, no-op off Windows
+	}
+	return serveAll(ctx, cfgs, stderr, ready)
 }
 
 // printExplain writes "path = value  (source)" lines, aligned.
@@ -172,11 +194,19 @@ func printExplain(w io.Writer, cfg *config.Config, header bool) error {
 // a listener fails. ready, if not nil, receives the bound addresses once all
 // listeners are open.
 func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, ready func([]net.Addr)) int {
+	if want := cfgs[0].StatusListen; want != config.StatusOff && ailterAnswers(want) {
+		fmt.Fprintf(stderr, "ailter: another ailter is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed\n", want)
+		return exitRuntime
+	}
 	logs := map[string]io.Writer{}
 	audits := map[string]*audit.Writer{}
 	logSets := map[string]config.LogConfig{}
 	auditSets := map[string]config.AuditConfig{}
 	var closers []func()
+	started := time.Now()
+	var statusLog *slog.Logger // process-level logger (log settings of the first config), no config attribute
+	var statusLogToFile bool
+	statusAddr := "" // set when the status listener is bound
 	defer func() {
 		for _, c := range closers {
 			c()
@@ -186,6 +216,10 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 		srv      *http.Server
 		log      *slog.Logger
 		announce func()
+		name     string
+		upstream string
+		mode     string
+		stats    *proxy.Stats
 	}
 	var units []unit
 	for _, cfg := range cfgs {
@@ -209,6 +243,9 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			}
 		}
 		log := newLogger(cfg.Log, logOut)
+		if statusLog == nil {
+			statusLog, statusLogToFile = log, cfg.Log.Path != ""
+		}
 		if len(cfgs) > 1 || cfg.Named() {
 			log = log.With("config", cfg.Name())
 		}
@@ -244,8 +281,13 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			return exitConfig
 		}
 		closers = append(closers, tr.CloseIdleConnections)
-		units = append(units, unit{log: log, announce: func() {
-			log.Info("ailter started", "listen", cfg.Listen, "upstream", netx.RedactProxy(up.String()), "mode", cfg.Mode, "entities", eng.Names())
+		stats := &proxy.Stats{}
+		units = append(units, unit{log: log, name: cfg.Name(), upstream: netx.RedactProxy(up.String()), mode: cfg.Mode, stats: stats, announce: func() {
+			attrs := []any{"listen", cfg.Listen, "upstream", netx.RedactProxy(up.String()), "mode", cfg.Mode, "entities", eng.Names()}
+			if statusAddr != "" {
+				attrs = append(attrs, "status", statusAddr)
+			}
+			log.Info("ailter started", attrs...)
 			bind := cfg.Network.Bind
 			if bind == "" {
 				bind = "none"
@@ -263,7 +305,7 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			Handler: proxy.New(proxy.Options{
 				Upstream: up, Engine: eng, Log: log, Restore: cfg.Restore, DryRun: cfg.Mode == "dry_run",
 				MaxBody: int64(cfg.MaxBodyMB) << 20, ScanTimeout: time.Duration(cfg.ScanTimeoutMS) * time.Millisecond,
-				Audit: aw,
+				Audit: aw, Stats: stats,
 			}),
 		}})
 	}
@@ -281,6 +323,29 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 			return exitRuntime
 		}
 		lns = append(lns, l)
+	}
+	var statusSrv *http.Server
+	if want := cfgs[0].StatusListen; want != config.StatusOff {
+		if l, err := net.Listen("tcp", want); err != nil {
+			statusLog.Warn("status listener not started, the tray status is unavailable", "addr", want, "err", err)
+			if statusLogToFile {
+				fmt.Fprintf(stderr, "ailter: warning: status listener %s not started: %v\n", want, err)
+			}
+		} else {
+			defer func() { _ = l.Close() }()
+			statusAddr = l.Addr().String()
+			entries := make([]status.Entry, len(units))
+			for i, u := range units {
+				entries[i] = status.Entry{Name: u.name, Listen: lns[i].Addr().String(), Upstream: u.upstream, Mode: u.mode, Stats: u.stats}
+			}
+			statusSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second,
+				Handler: status.New(status.Options{Version: buildVersion(), Started: started, Entries: entries})}
+			go func() {
+				if err := statusSrv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					statusLog.Warn("status listener stopped", "err", err)
+				}
+			}()
+		}
 	}
 	for _, u := range units {
 		u.announce()
@@ -305,6 +370,9 @@ func serveAll(ctx context.Context, cfgs []*config.Config, stderr io.Writer, read
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if statusSrv != nil {
+		_ = statusSrv.Shutdown(sctx)
+	}
 	for _, u := range units {
 		if err := u.srv.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 			u.log.Error("shutdown", "err", err)
@@ -359,4 +427,20 @@ func runCheck(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	}
 	fmt.Fprintln(stdout, string(b))
 	return exitOK
+}
+
+// ailterAnswers reports whether an ailter status endpoint is already
+// listening on addr (a loopback host:port).
+func ailterAnswers(addr string) bool {
+	if _, port, err := net.SplitHostPort(addr); err != nil || port == "0" {
+		return false
+	}
+	c := &http.Client{Timeout: time.Second}
+	resp, err := c.Get("http://" + addr + "/_ailter/health")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	return resp.StatusCode == http.StatusOK && strings.Contains(string(b), `"status":"ok"`)
 }

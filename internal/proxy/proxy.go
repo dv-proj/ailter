@@ -40,6 +40,7 @@ type Options struct {
 	ScanTimeout time.Duration     // time budget to scan one request
 	Audit       *audit.Writer     // may be nil
 	Transport   http.RoundTripper // outbound transport; nil = http.DefaultTransport
+	Stats       *Stats            // request counters; may be nil
 }
 
 type restorerKey struct{}
@@ -76,6 +77,13 @@ func New(o Options) http.Handler {
 		ModifyResponse: func(resp *http.Response) error { return restoreResponse(resp, &o) },
 		FlushInterval:  -1, // stream SSE immediately
 		Transport:      o.Transport,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if !errors.Is(err, context.Canceled) { // the client went away: not an upstream failure
+				o.Stats.fail()
+			}
+			o.Log.Warn("upstream error", "method", r.Method, "path", r.URL.Path, "err", err)
+			w.WriteHeader(http.StatusBadGateway)
+		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == HealthPath {
@@ -91,6 +99,8 @@ func New(o Options) http.Handler {
 		start := time.Now()
 		raw, res, err := scan(w, r, &o)
 		if err != nil {
+			o.Stats.request()
+			o.Stats.fail()
 			status, msg := http.StatusInternalServerError, "internal error while scanning the request"
 			var re *reqError
 			if errors.As(err, &re) {
@@ -112,6 +122,7 @@ func New(o Options) http.Handler {
 			rp.ServeHTTP(w, r)
 			return
 		}
+		o.Stats.request()
 		sess := res.sess
 		outcome := "forwarded"
 		switch {
@@ -123,6 +134,7 @@ func New(o Options) http.Handler {
 		logRequest(&o, id, r, outcome, len(raw), start, sess)
 		writeAudit(&o, id, r, outcome, len(raw), start, sess)
 		if outcome == "blocked" {
+			o.Stats.block()
 			writeError(w, http.StatusForbidden, "ailter_blocked",
 				"ailter: request blocked: "+sess.FirstBlock(), sess.Blocked)
 			return
@@ -130,9 +142,16 @@ func New(o Options) http.Handler {
 		body := res.out
 		if o.DryRun {
 			body = raw // forward the ORIGINAL body, no restorer
-		} else if o.Restore {
-			if rs := sess.NewRestorer(); rs != nil {
-				r = r.WithContext(context.WithValue(r.Context(), restorerKey{}, rs))
+		} else {
+			n := 0
+			for _, c := range sess.Findings {
+				n += c
+			}
+			o.Stats.redact(n)
+			if o.Restore {
+				if rs := sess.NewRestorer(); rs != nil {
+					r = r.WithContext(context.WithValue(r.Context(), restorerKey{}, rs))
+				}
 			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

@@ -32,6 +32,8 @@ func TestCheckConfig(t *testing.T) {
 		{`{"a":{"custom":[{"name":"ab","patterns":["("]}]}}`, "custom[0]"},
 		{`{"a":{"modules":{"phone":{"label":"EMAIL"}}}}`, "label"},
 		{`{"a":{"listen":"0.0.0.0:8787"}}`, "listen"},
+		{`{"a":{"status_listen":"0.0.0.0:8786"}}`, "status_listen"},
+		{`{"a":{"status_listen":"127.0.0.1:1","listen":"127.0.0.1:2"},"b":{"status_listen":"127.0.0.1:3","listen":"127.0.0.1:4"}}`, "process-wide"},
 	} {
 		code, _, stderr := runCLI(t, "", nil, "check-config", "-config", writeCfg(t, c.cfg))
 		if code != 2 || !strings.Contains(stderr, c.field) {
@@ -126,5 +128,30 @@ func TestVersion(t *testing.T) {
 		if code := run([]string{a}, strings.NewReader(""), &out, &errb, func(string) string { return "" }); code != 0 || !strings.HasPrefix(out.String(), "ailter ") {
 			t.Errorf("%s: code %d, out %q", a, code, out.String())
 		}
+	}
+}
+
+func TestStatusListenCLI(t *testing.T) {
+	cfg := writeCfg(t, `{"a":{"listen":"127.0.0.1:18781","status_listen":"127.0.0.1:18786"}}`)
+	code, out, stderr := runCLI(t, "", nil, "-explain", "-config", cfg)
+	if code != 0 || !strings.Contains(out, `status_listen = "127.0.0.1:18786"`) || !strings.Contains(out, "(a)") {
+		t.Errorf("explain: %d\n%s%s", code, out, stderr)
+	}
+	code, out, _ = runCLI(t, "", map[string]string{"AILTER_STATUS_LISTEN": "off"}, "-explain", "-config", cfg)
+	if code != 0 || !strings.Contains(out, `status_listen = "off"`) || !strings.Contains(out, "(env AILTER_STATUS_LISTEN)") {
+		t.Errorf("env: %d\n%s", code, out)
+	}
+	code, out, _ = runCLI(t, "", nil, "-explain", "-config", cfg, "-status-listen", "localhost:18787")
+	if code != 0 || !strings.Contains(out, `status_listen = "localhost:18787"`) || !strings.Contains(out, "(flag -status-listen)") {
+		t.Errorf("flag: %d\n%s", code, out)
+	}
+	if code, _, stderr = runCLI(t, "", nil, "-check", "-status-listen", "10.0.0.1:8786"); code != 2 || !strings.Contains(stderr, "status_listen") {
+		t.Errorf("non-loopback: %d %q", code, stderr)
+	}
+	if code, _, stderr = runCLI(t, "", nil, "-check", "-status-listen", "127.0.0.1:8787"); code != 2 || !strings.Contains(stderr, "status_listen") {
+		t.Errorf("equal to listen: %d %q", code, stderr)
+	}
+	if code, _, _ = runCLI(t, "", nil, "check-config", "-config", cfg); code != 0 {
+		t.Errorf("check-config: %d", code)
 	}
 }

@@ -51,6 +51,21 @@ tasks:
     cmds:
       - go vet ./...
 
+  build:
+    desc: Собрать ailter и ailter-tray в ./bin для текущей ОС
+    cmds:
+      - go build -o bin/ ./cmd/ailter ./cmd/ailter-tray
+
+  build:windows:
+    desc: Кросс-сборка для Windows/amd64 в ./bin (ailter.exe и ailter-tray.exe без окна консоли, без cgo)
+    env:
+      GOOS: windows
+      GOARCH: amd64
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -o bin/ailter.exe ./cmd/ailter
+      - go build -ldflags "-H windowsgui" -o bin/ailter-tray.exe ./cmd/ailter-tray
+
   lint:
     desc: golangci-lint
     cmds:
