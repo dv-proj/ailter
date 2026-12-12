@@ -839,6 +839,19 @@ task test:windows   # from WSL: run the tests as Windows processes
 task check          # vet + lint + race tests (what CI checks)
 ```
 
+Builds, the same as in the release (`scripts/build.sh`, also used by `.github/workflows/release.yml`): binaries go to `build/<os>_<arch>/`, archives to `dist/` (both are git-ignored). The version comes from the last git tag; `VERSION=1.2.3` overrides it, `NO_PACK=1` skips the archives (no `zip` needed).
+
+```bash
+task build:list                                  # os/arch targets
+task build:all                                   # everything: every OS and platform
+task build:os GOOS=windows                       # every platform of one OS
+task build:target GOOS=linux GOARCH=arm64        # one OS on one platform: all binaries and the archive (default: this machine)
+task build:one GOOS=windows GOARCH=amd64 BIN=ailter-tray   # one binary, no archive (BIN: ailter or ailter-tray)
+task build:clean                                 # remove build/ and dist/
+```
+
+The tray program exists for Windows and Linux only. The Windows installer is built from `build/windows_<arch>/` with Inno Setup 6 (see `installer/ailter.iss` for the `ISCC` command).
+
 Without Task:
 
 ```bash

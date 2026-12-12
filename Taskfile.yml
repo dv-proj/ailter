@@ -1,5 +1,14 @@
 version: "3"
 
+vars:
+  # Версия для имён архивов и -X main.version: последний тег (без v), с суффиксом для неотмеченных коммитов; свою - VERSION=1.2.3
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo 0.0.0-dev
+  HOST_OS:
+    sh: go env GOOS
+  HOST_ARCH:
+    sh: go env GOARCH
+
 tasks:
   default:
     desc: Список задач
@@ -56,15 +65,40 @@ tasks:
     cmds:
       - go build -o bin/ ./cmd/ailter ./cmd/ailter-tray
 
-  build:windows:
-    desc: Кросс-сборка для Windows/amd64 в ./bin (ailter.exe и ailter-tray.exe без окна консоли, без cgo)
-    env:
-      GOOS: windows
-      GOARCH: amd64
-      CGO_ENABLED: "0"
+  # Сборка как в релизе (scripts/build.sh, его же вызывает .github/workflows/release.yml):
+  # бинарники в ./build/<os>_<arch>/, архивы в ./dist/. Без архивов (и без zip): NO_PACK=1 task build:all
+  build:list:
+    desc: Список целей сборки (os/arch)
     cmds:
-      - go build -o bin/ailter.exe ./cmd/ailter
-      - go build -ldflags "-H windowsgui" -o bin/ailter-tray.exe ./cmd/ailter-tray
+      - scripts/build.sh targets
+    silent: true
+
+  build:all:
+    desc: "Всё сразу: все ОС и платформы (бинарники в build/, архивы в dist/); VERSION=1.2.3 меняет версию"
+    cmds:
+      - scripts/build.sh all {{.VERSION}}
+
+  build:os:
+    desc: "Все платформы одной ОС: task build:os GOOS=linux|darwin|windows"
+    requires:
+      vars: [GOOS]
+    cmds:
+      - scripts/build.sh all {{.VERSION}} {{.GOOS}}
+
+  build:target:
+    desc: "Одна ОС на одной платформе, все бинарники и архив: task build:target GOOS=windows GOARCH=arm64 (по умолчанию текущие)"
+    cmds:
+      - scripts/build.sh all {{.VERSION}} {{.GOOS | default .HOST_OS}} {{.GOARCH | default .HOST_ARCH}}
+
+  build:one:
+    desc: "Один бинарник без архива: task build:one GOOS=windows GOARCH=amd64 BIN=ailter|ailter-tray (по умолчанию текущие ОС и платформа, BIN=ailter)"
+    cmds:
+      - scripts/build.sh build {{.VERSION}} {{.GOOS | default .HOST_OS}} {{.GOARCH | default .HOST_ARCH}} {{.BIN | default "ailter"}}
+
+  build:clean:
+    desc: Удалить ./build и ./dist
+    cmds:
+      - rm -rf build dist
 
   lint:
     desc: golangci-lint

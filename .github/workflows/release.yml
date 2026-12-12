@@ -30,7 +30,18 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      matrix: ${{ steps.matrix.outputs.all }}
+      installer_matrix: ${{ steps.matrix.outputs.windows }}
     steps:
+      - uses: actions/checkout@v5
+
+      # Список целей один на Taskfile и релиз: scripts/build.sh
+      - name: Матрицы сборки
+        id: matrix
+        run: |
+          echo "all=$(scripts/build.sh matrix)" >> "$GITHUB_OUTPUT"
+          echo "windows=$(scripts/build.sh matrix windows)" >> "$GITHUB_OUTPUT"
+
       - name: Версия из тега или из параметра запуска
         id: version
         env:
@@ -76,14 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { goos: linux,   goarch: amd64 }
-          - { goos: linux,   goarch: arm64 }
-          - { goos: darwin,  goarch: amd64 }
-          - { goos: darwin,  goarch: arm64 }
-          - { goos: windows, goarch: amd64 }
-          - { goos: windows, goarch: arm64 }
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -91,30 +95,8 @@ jobs:
           go-version-file: go.mod
       - name: Сборка и упаковка
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          mkdir -p dist
-          EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "ailter${EXT}" ./cmd/ailter
-          FILES="ailter${EXT}"
-          # ailter-tray (tray icon) is built without cgo on Windows and Linux only; macOS would need cgo
-          # (a native toolchain), so the darwin archives have no tray.
-          if [ "$GOOS" = windows ]; then
-            go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o "ailter-tray${EXT}" ./cmd/ailter-tray
-            FILES="$FILES ailter-tray${EXT}"
-          elif [ "$GOOS" = linux ]; then
-            go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter-tray ./cmd/ailter-tray
-            FILES="$FILES ailter-tray"
-          fi
-          NAME="ailter_${VERSION}_${GOOS}_${GOARCH}"
-          if [ "$GOOS" = windows ]; then
-            zip "dist/${NAME}.zip" $FILES
-          else
-            tar -czf "dist/${NAME}.tar.gz" $FILES
-          fi
+        run: scripts/build.sh all "$VERSION" "${{ matrix.goos }}" "${{ matrix.goarch }}"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -127,8 +109,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       fail-fast: false
-      matrix:
-        goarch: [amd64, arm64]
+      matrix: ${{ fromJSON(needs.prepare.outputs.installer_matrix) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -137,13 +118,9 @@ jobs:
       - name: Сборка exe
         shell: bash
         env:
-          GOOS: windows
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o ailter.exe ./cmd/ailter
-          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${VERSION}" -o ailter-tray.exe ./cmd/ailter-tray
+          NO_PACK: "1"
+        run: scripts/build.sh all "$VERSION" windows "${{ matrix.goarch }}"
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -155,7 +132,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\ailter.exe /DSourceTrayExe=..\ailter-tray.exe /DOutDir=..\dist installer\ailter.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$env:VERSION /DArch=${{ matrix.goarch }} /DSourceExe=..\build\windows_${{ matrix.goarch }}\ailter.exe /DSourceTrayExe=..\build\windows_${{ matrix.goarch }}\ailter-tray.exe /DOutDir=..\dist installer\ailter.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
