@@ -3,7 +3,8 @@
 # Env:
 #   AILTER_VERSION      X.Y.Z or vX.Y.Z (default: the latest published release)
 #   AILTER_INSTALL_DIR  target directory (default: %LOCALAPPDATA%\ailter)
-#   AILTER_AUTOSTART    set to 1 to also run "ailter install -now" (start at logon)
+#   AILTER_AUTOSTART    1: also run "ailter install -now" (start at logon); 0: never ask, skip;
+#                       unset: ask in an interactive session (default answer: no)
 #   AILTER_NO_PATH      set to 1 to leave the user PATH untouched
 #   AILTER_BASE_URL     release download base (default: https://github.com/dv-proj/ailter/releases)
 $ErrorActionPreference = 'Stop'
@@ -53,7 +54,10 @@ try {
   if ($want -ne $got) { Fail "checksum mismatch for $name" }
 
   $exe = Join-Path $dir 'ailter.exe'
-  if (Test-Path $exe) { & $exe uninstall 2>&1 | Out-Null }   # stop the logon task so the exe is not locked
+  # An existing logon task is stopped so the exe is not locked, and registered again afterwards.
+  $hadTask = $false
+  try { schtasks.exe /Query /TN ailter *> $null; $hadTask = ($LASTEXITCODE -eq 0) } catch {}
+  if (Test-Path $exe) { & $exe uninstall 2>&1 | Out-Null }
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Expand-Archive -Force -Path (Join-Path $tmp $name) -DestinationPath $dir
 } finally {
@@ -72,4 +76,19 @@ if ($env:AILTER_NO_PATH -ne '1') {
   if ((($env:Path -split ';') -notcontains $dir)) { $env:Path += ";$dir" }
 }
 
-if ($env:AILTER_AUTOSTART -eq '1') { & $exe install -now }
+$autostart = $false
+if ($hadTask -or $env:AILTER_AUTOSTART -eq '1') { $autostart = $true }   # an upgrade keeps an existing task
+elseif ($env:AILTER_AUTOSTART -eq '0') { $autostart = $false }
+else {
+  $interactive = $false
+  try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
+  if ($interactive) {
+    try {
+      $answer = Read-Host 'Run ailter in the background at logon (Task Scheduler task, no administrator rights)? [y/N]'
+      $autostart = ($answer -match '^\s*(y|yes|д|да)\s*$')
+    } catch {}
+  } else {
+    Write-Host 'To run ailter at logon: set AILTER_AUTOSTART=1 and run this script again, or run: ailter install -now'
+  }
+}
+if ($autostart) { & $exe install -now }
