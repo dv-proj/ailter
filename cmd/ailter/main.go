@@ -230,6 +230,207 @@ func printExplain(w io.Writer, cfg *config.Config, header bool) error {
 	return nil
 }
 
+// serveFail is a serve setup step that already reported its error; code is
+// the exit code serveAll returns for it.
+type serveFail struct{ code int }
+
+// serveUnit is one config of a serve run: its proxy server plus what the
+// status entries and the startup announcement need from it.
+type serveUnit struct {
+	srv      *http.Server
+	log      *slog.Logger
+	announce func(statusAddr string)
+	name     string
+	upstream string
+	handler  *proxy.Handler
+	stats    *proxy.Stats
+}
+
+// serveEnv opens and shares the writers of one serve run: a log.path or
+// audit.path named by the first config is reused by the later ones, with the
+// first config's rotation settings.
+type serveEnv struct {
+	stderr    io.Writer
+	logs      map[string]io.Writer
+	logSets   map[string]config.LogConfig
+	audits    map[string]*audit.Writer
+	auditSets map[string]config.AuditConfig
+	closers   []func()
+
+	statusLog       *slog.Logger // process-level logger (log settings of the first config), no config attribute
+	statusLogToFile bool
+}
+
+// logWriter returns the logger of cfg and logs its warnings. It opens
+// cfg.Log.Path on first use; a shared path with different rotation settings
+// only warns (the settings of the first config apply). The first config's
+// logger becomes the process-level statusLog.
+func (e *serveEnv) logWriter(cfg *config.Config, named bool) (*slog.Logger, *serveFail) {
+	logOut := e.stderr
+	if cfg.Log.Path != "" {
+		w, ok := e.logs[cfg.Log.Path]
+		if !ok {
+			lf, err := logfile.Open(cfg.Log.Path, cfg.Log.MaxMB, cfg.Log.Keep)
+			if err != nil {
+				failf(e.stderr, "log.path: %v", err)
+				return nil, &serveFail{code: exitRuntime}
+			}
+			e.closers = append(e.closers, func() { _ = lf.Close() })
+			e.logs[cfg.Log.Path], w = lf, lf
+		}
+		logOut = w
+		if p, ok := e.logSets[cfg.Log.Path]; !ok {
+			e.logSets[cfg.Log.Path] = cfg.Log
+		} else if p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
+			failf(e.stderr, "config %q: log.path %s is shared, max_mb/keep of the first config apply", cfg.Name(), cfg.Log.Path)
+		}
+	}
+	log := newLogger(cfg.Log, logOut)
+	if e.statusLog == nil {
+		e.statusLog, e.statusLogToFile = log, cfg.Log.Path != ""
+	}
+	if named {
+		log = log.With(vocab.LogConfig, cfg.Name())
+	}
+	for _, w := range cfg.Warnings() {
+		log.Warn(w)
+	}
+	return log, nil
+}
+
+// auditWriter returns the audit writer of cfg. It opens cfg.Audit.Path on
+// first use; a shared path with different rotation settings only warns.
+func (e *serveEnv) auditWriter(cfg *config.Config, log *slog.Logger) (*audit.Writer, *serveFail) {
+	if aw, ok := e.audits[cfg.Audit.Path]; ok {
+		if p := e.auditSets[cfg.Audit.Path]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint {
+			log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", vocab.LogPath, cfg.Audit.Path)
+		}
+		return aw, nil
+	}
+	aw, err := audit.New(cfg.Audit.Path, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint)
+	if err != nil {
+		log.Error("audit", vocab.LogErr, err)
+		return nil, &serveFail{code: exitRuntime}
+	}
+	e.closers = append(e.closers, func() { aw.Close() })
+	e.audits[cfg.Audit.Path] = aw
+	e.auditSets[cfg.Audit.Path] = cfg.Audit
+	return aw, nil
+}
+
+// buildUnit builds the proxy of one config: logger and audit writer (shared
+// with the other configs through env), filter engine, outbound transport and
+// handler, plus the startup announcement. The announcement runs after the
+// status listener is bound and receives its address then.
+func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveConfig, *serveFail) {
+	log, f := env.logWriter(cfg, named)
+	if f != nil {
+		return serveUnit{}, liveConfig{}, f
+	}
+	aw, f := env.auditWriter(cfg, log)
+	if f != nil {
+		return serveUnit{}, liveConfig{}, f
+	}
+	eng, err := cfg.Engine(aw.FingerprintFunc())
+	if err != nil {
+		fail(env.stderr, err)
+		return serveUnit{}, liveConfig{}, &serveFail{code: exitConfig}
+	}
+	up, _ := url.Parse(cfg.Upstream)
+	tr, err := netx.New(cfg.Network.Net())
+	if err != nil {
+		failf(env.stderr, "%v", networkErr(err))
+		return serveUnit{}, liveConfig{}, &serveFail{code: exitConfig}
+	}
+	env.closers = append(env.closers, tr.CloseIdleConnections)
+	stats := &proxy.Stats{}
+	o := liveOptions(cfg, eng)
+	o.Upstream, o.Log, o.Audit, o.Stats, o.Transport = up, log, aw, stats, tr
+	handler := proxy.New(o)
+	announce := func(statusAddr string) {
+		attrs := []any{vocab.LogListen, cfg.Listen, vocab.LogUpstream, netx.RedactProxy(up.String()), vocab.LogMode, cfg.Mode, vocab.LogEntities, eng.Names()}
+		if statusAddr != "" {
+			attrs = append(attrs, vocab.LogStatus, statusAddr)
+		}
+		log.Info(vocab.ProductName+" started", attrs...)
+		bind := cfg.Network.Bind
+		if bind == "" {
+			bind = "none"
+		}
+		log.Info("network", vocab.LogProxy, netx.RedactProxy(string(cfg.Network.Proxy)), vocab.LogBind, bind, vocab.LogDialTimeoutMS, cfg.Network.DialTimeoutMS)
+		if err := netx.BindStatus(cfg.Network.Bind); err != nil {
+			log.Warn("network.bind is not usable now: requests fail until it is", vocab.LogErr, err)
+		}
+		if cfg.Mode == mode.DryRun {
+			log.Warn("dry_run: requests are forwarded UNFILTERED")
+		}
+	}
+	return serveUnit{
+		srv:      &http.Server{Addr: cfg.Listen, ReadHeaderTimeout: 10 * time.Second, Handler: handler},
+		log:      log,
+		announce: announce,
+		name:     cfg.Name(),
+		upstream: netx.RedactProxy(up.String()),
+		handler:  handler,
+		stats:    stats,
+	}, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc(), network: cfg.Network, tr: tr}, nil
+}
+
+// serveStatus carries what the status endpoint of one serve run needs from
+// its units and the process, so startStatusServer takes a single argument.
+type serveStatus struct {
+	want      string // status_listen of the first config, config.StatusOff when disabled
+	stderr    io.Writer
+	log       *slog.Logger // process-level logger
+	logToFile bool         // it writes to a file, so repeat bind warnings on stderr
+	started   time.Time
+
+	shutdownAllowed bool   // status_shutdown the process started with
+	stopServe       func() // cancels serve when shutdown is requested through the port
+	load            configLoader
+	live            []liveConfig
+	units           []serveUnit
+	listeners       []net.Listener
+}
+
+// startStatusServer starts the status endpoint of a serve run on s.want. A
+// bind failure only warns (the tray status is unavailable, serve continues),
+// so all three results are nil when there is no status server. The caller
+// owns the returned listener and must close it.
+func startStatusServer(s serveStatus) (srv *http.Server, ln net.Listener, addr string) {
+	if s.want == config.StatusOff {
+		return nil, nil, ""
+	}
+	l, err := net.Listen("tcp", s.want)
+	if err != nil {
+		s.log.Warn("status listener not started, the tray status is unavailable", vocab.LogAddr, s.want, vocab.LogErr, err)
+		if s.logToFile {
+			failf(s.stderr, "warning: status listener %s not started: %v", s.want, err)
+		}
+		return nil, nil, ""
+	}
+	entries := make([]status.Entry, len(s.units))
+	for i, u := range s.units {
+		entries[i] = status.Entry{Name: u.name, Listen: s.listeners[i].Addr().String(), Upstream: u.upstream, Mode: u.handler.Mode, Stats: u.stats}
+	}
+	cfgState := status.NewConfigState(s.started)
+	so := status.Options{Version: buildVersion(), Host: hostName(), Started: s.started, Entries: entries, Config: cfgState,
+		ShutdownAllowed: s.shutdownAllowed, Shutdown: func() {
+			s.log.Info("shutdown requested through the status port")
+			s.stopServe()
+		}}
+	if s.load != nil {
+		so.Reload = (&reloader{load: s.load, units: s.live, statusListen: s.want, shutdown: s.shutdownAllowed, log: s.log, state: cfgState}).reload
+	}
+	srv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: status.New(so)}
+	go func() {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.log.Warn("status listener stopped", vocab.LogErr, err)
+		}
+	}()
+	return srv, l, l.Addr().String()
+}
+
 // serveAll runs one listener per config in this process until ctx is done or
 // a listener fails. ready, if not nil, receives the bound addresses once all
 // listeners are open. load, if not nil, reads the configs again for a reload
@@ -241,117 +442,28 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 		failf(stderr, "another %s is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed", vocab.ProductName, want)
 		return exitRuntime
 	}
-	logs := map[string]io.Writer{}
-	audits := map[string]*audit.Writer{}
-	logSets := map[string]config.LogConfig{}
-	auditSets := map[string]config.AuditConfig{}
-	var closers []func()
 	started := time.Now()
-	var statusLog *slog.Logger // process-level logger (log settings of the first config), no config attribute
-	var statusLogToFile bool
-	statusAddr := "" // set when the status listener is bound
+	env := &serveEnv{
+		stderr:    stderr,
+		logs:      map[string]io.Writer{},
+		logSets:   map[string]config.LogConfig{},
+		audits:    map[string]*audit.Writer{},
+		auditSets: map[string]config.AuditConfig{},
+	}
 	defer func() {
-		for _, c := range closers {
+		for _, c := range env.closers {
 			c()
 		}
 	}()
-	type unit struct {
-		srv      *http.Server
-		log      *slog.Logger
-		announce func()
-		name     string
-		upstream string
-		handler  *proxy.Handler
-		stats    *proxy.Stats
-	}
-	var units []unit
+	var units []serveUnit
 	var live []liveConfig
 	for _, cfg := range cfgs {
-		logOut := stderr
-		if cfg.Log.Path != "" {
-			w, ok := logs[cfg.Log.Path]
-			if !ok {
-				lf, err := logfile.Open(cfg.Log.Path, cfg.Log.MaxMB, cfg.Log.Keep)
-				if err != nil {
-					failf(stderr, "log.path: %v", err)
-					return exitRuntime
-				}
-				closers = append(closers, func() { _ = lf.Close() })
-				logs[cfg.Log.Path], w = lf, lf
-			}
-			logOut = w
-			if p, ok := logSets[cfg.Log.Path]; !ok {
-				logSets[cfg.Log.Path] = cfg.Log
-			} else if p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
-				failf(stderr, "config %q: log.path %s is shared, max_mb/keep of the first config apply", cfg.Name(), cfg.Log.Path)
-			}
+		u, lc, f := buildUnit(cfg, env, len(cfgs) > 1 || cfg.Named())
+		if f != nil {
+			return f.code
 		}
-		log := newLogger(cfg.Log, logOut)
-		if statusLog == nil {
-			statusLog, statusLogToFile = log, cfg.Log.Path != ""
-		}
-		if len(cfgs) > 1 || cfg.Named() {
-			log = log.With(vocab.LogConfig, cfg.Name())
-		}
-		for _, w := range cfg.Warnings() {
-			log.Warn(w)
-		}
-		aw, ok := audits[cfg.Audit.Path]
-		if ok {
-			if p := auditSets[cfg.Audit.Path]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint {
-				log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", vocab.LogPath, cfg.Audit.Path)
-			}
-		}
-		if !ok {
-			var err error
-			aw, err = audit.New(cfg.Audit.Path, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint)
-			if err != nil {
-				log.Error("audit", vocab.LogErr, err)
-				return exitRuntime
-			}
-			closers = append(closers, func() { aw.Close() })
-			audits[cfg.Audit.Path] = aw
-			auditSets[cfg.Audit.Path] = cfg.Audit
-		}
-		eng, err := cfg.Engine(aw.FingerprintFunc())
-		if err != nil {
-			fail(stderr, err)
-			return exitConfig
-		}
-		up, _ := url.Parse(cfg.Upstream)
-		tr, err := netx.New(cfg.Network.Net())
-		if err != nil {
-			failf(stderr, "%v", networkErr(err))
-			return exitConfig
-		}
-		closers = append(closers, tr.CloseIdleConnections)
-		stats := &proxy.Stats{}
-		o := liveOptions(cfg, eng)
-		o.Upstream, o.Log, o.Audit, o.Stats, o.Transport = up, log, aw, stats, tr
-		handler := proxy.New(o)
-		live = append(live, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc(), network: cfg.Network, tr: tr})
-		units = append(units, unit{log: log, name: cfg.Name(), upstream: netx.RedactProxy(up.String()), handler: handler, stats: stats, announce: func() {
-			attrs := []any{vocab.LogListen, cfg.Listen, vocab.LogUpstream, netx.RedactProxy(up.String()), vocab.LogMode, cfg.Mode, vocab.LogEntities, eng.Names()}
-			if statusAddr != "" {
-				attrs = append(attrs, vocab.LogStatus, statusAddr)
-			}
-			log.Info(vocab.ProductName+" started", attrs...)
-			bind := cfg.Network.Bind
-			if bind == "" {
-				bind = "none"
-			}
-			log.Info("network", vocab.LogProxy, netx.RedactProxy(string(cfg.Network.Proxy)), vocab.LogBind, bind, vocab.LogDialTimeoutMS, cfg.Network.DialTimeoutMS)
-			if err := netx.BindStatus(cfg.Network.Bind); err != nil {
-				log.Warn("network.bind is not usable now: requests fail until it is", vocab.LogErr, err)
-			}
-			if cfg.Mode == mode.DryRun {
-				log.Warn("dry_run: requests are forwarded UNFILTERED")
-			}
-		}, srv: &http.Server{
-			Addr:              cfg.Listen,
-			ReadHeaderTimeout: 10 * time.Second,
-			Handler:           handler,
-		}})
+		units = append(units, u)
+		live = append(live, lc)
 	}
 	var lns []net.Listener
 	defer func() {
@@ -368,39 +480,24 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 		}
 		lns = append(lns, l)
 	}
-	var statusSrv *http.Server
-	if want := cfgs[0].StatusListen; want != config.StatusOff {
-		if l, err := net.Listen("tcp", want); err != nil {
-			statusLog.Warn("status listener not started, the tray status is unavailable", vocab.LogAddr, want, vocab.LogErr, err)
-			if statusLogToFile {
-				failf(stderr, "warning: status listener %s not started: %v", want, err)
-			}
-		} else {
-			defer func() { _ = l.Close() }()
-			statusAddr = l.Addr().String()
-			entries := make([]status.Entry, len(units))
-			for i, u := range units {
-				entries[i] = status.Entry{Name: u.name, Listen: lns[i].Addr().String(), Upstream: u.upstream, Mode: u.handler.Mode, Stats: u.stats}
-			}
-			cfgState := status.NewConfigState(started)
-			so := status.Options{Version: buildVersion(), Host: hostName(), Started: started, Entries: entries, Config: cfgState,
-				ShutdownAllowed: cfgs[0].StatusShutdown, Shutdown: func() {
-					statusLog.Info("shutdown requested through the status port")
-					stopServe()
-				}}
-			if load != nil {
-				so.Reload = (&reloader{load: load, units: live, statusListen: cfgs[0].StatusListen, shutdown: cfgs[0].StatusShutdown, log: statusLog, state: cfgState}).reload
-			}
-			statusSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: status.New(so)}
-			go func() {
-				if err := statusSrv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					statusLog.Warn("status listener stopped", vocab.LogErr, err)
-				}
-			}()
-		}
+	statusSrv, statusLn, statusAddr := startStatusServer(serveStatus{
+		want:            cfgs[0].StatusListen,
+		stderr:          stderr,
+		log:             env.statusLog,
+		logToFile:       env.statusLogToFile,
+		started:         started,
+		shutdownAllowed: cfgs[0].StatusShutdown,
+		stopServe:       stopServe,
+		load:            load,
+		live:            live,
+		units:           units,
+		listeners:       lns,
+	})
+	if statusLn != nil {
+		defer func() { _ = statusLn.Close() }()
 	}
 	for _, u := range units {
-		u.announce()
+		u.announce(statusAddr)
 	}
 	if ready != nil {
 		addrs := make([]net.Addr, len(lns))
