@@ -61,7 +61,7 @@ tasks:
       - go vet ./...
 
   build:
-    desc: Собрать ailter и ailter-tray в ./bin для текущей ОС
+    desc: Собрать AIlter и ailter-tray в ./bin для текущей ОС
     cmds:
       - go build -o bin/ ./cmd/ailter ./cmd/ailter-tray
 
@@ -89,12 +89,12 @@ tasks:
       - task: build:windows:arm64
 
   build:windows:amd64:
-    desc: "Windows amd64: ailter и ailter-tray"
+    desc: "Windows amd64: AIlter и ailter-tray"
     cmds:
       - scripts/build.sh build {{.VERSION}} windows amd64
 
   build:windows:amd64:ailter:
-    desc: "Windows amd64: только ailter"
+    desc: "Windows amd64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} windows amd64 ailter
 
@@ -104,12 +104,12 @@ tasks:
       - scripts/build.sh build {{.VERSION}} windows amd64 ailter-tray
 
   build:windows:arm64:
-    desc: "Windows arm64: ailter и ailter-tray"
+    desc: "Windows arm64: AIlter и ailter-tray"
     cmds:
       - scripts/build.sh build {{.VERSION}} windows arm64
 
   build:windows:arm64:ailter:
-    desc: "Windows arm64: только ailter"
+    desc: "Windows arm64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} windows arm64 ailter
 
@@ -125,12 +125,12 @@ tasks:
       - task: build:linux:arm64
 
   build:linux:amd64:
-    desc: "Linux amd64: ailter и ailter-tray"
+    desc: "Linux amd64: AIlter и ailter-tray"
     cmds:
       - scripts/build.sh build {{.VERSION}} linux amd64
 
   build:linux:amd64:ailter:
-    desc: "Linux amd64: только ailter"
+    desc: "Linux amd64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} linux amd64 ailter
 
@@ -140,12 +140,12 @@ tasks:
       - scripts/build.sh build {{.VERSION}} linux amd64 ailter-tray
 
   build:linux:arm64:
-    desc: "Linux arm64: ailter и ailter-tray"
+    desc: "Linux arm64: AIlter и ailter-tray"
     cmds:
       - scripts/build.sh build {{.VERSION}} linux arm64
 
   build:linux:arm64:ailter:
-    desc: "Linux arm64: только ailter"
+    desc: "Linux arm64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} linux arm64 ailter
 
@@ -161,22 +161,22 @@ tasks:
       - task: build:macos:arm64
 
   build:macos:amd64:
-    desc: "macOS amd64: ailter"
+    desc: "macOS amd64: AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} darwin amd64
 
   build:macos:amd64:ailter:
-    desc: "macOS amd64: только ailter"
+    desc: "macOS amd64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} darwin amd64 ailter
 
   build:macos:arm64:
-    desc: "macOS arm64: ailter"
+    desc: "macOS arm64: AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} darwin arm64
 
   build:macos:arm64:ailter:
-    desc: "macOS arm64: только ailter"
+    desc: "macOS arm64: только AIlter"
     cmds:
       - scripts/build.sh build {{.VERSION}} darwin arm64 ailter
 
