@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,7 +113,11 @@ func TestLaunchdLabelMatchesScripts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), "LABEL="+tray.LaunchdLabel+"\n") {
+		// Line by line: a Windows checkout may turn the line ends into CRLF.
+		found := slices.ContainsFunc(strings.Split(string(b), "\n"), func(l string) bool {
+			return strings.TrimSpace(l) == "LABEL="+tray.LaunchdLabel
+		})
+		if !found {
 			t.Errorf("%s: no LABEL=%s", f, tray.LaunchdLabel)
 		}
 	}
