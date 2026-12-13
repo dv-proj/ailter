@@ -67,7 +67,7 @@ type Options struct {
 	MaxBody     int64             // request body limit; also the limit for restoring a JSON response; required (the defaults live in config.Default)
 	ScanTimeout time.Duration     // time budget to scan one request; required
 	Audit       *audit.Writer     // may be nil
-	Transport   http.RoundTripper // outbound transport; nil = http.DefaultTransport
+	Transport   http.RoundTripper // outbound transport; nil = http.DefaultTransport; Reload replaces it when not nil
 	Stats       *Stats            // request counters; may be nil
 }
 
@@ -92,13 +92,14 @@ type live struct {
 	dryRun      bool
 	maxBody     int64
 	scanTimeout time.Duration
+	transport   http.RoundTripper // nil = http.DefaultTransport
 }
 
 // Handler is the proxy. Reload swaps its engine-level settings atomically:
 // a request uses the settings that were current when it arrived, nothing on
 // the request path takes a lock.
 type Handler struct {
-	fixed Options // Upstream, Log, Audit, Transport, Stats: never replaced
+	fixed Options // Upstream, Log, Audit, Stats: never replaced
 	cur   atomic.Pointer[live]
 	rp    *httputil.ReverseProxy
 }
@@ -109,7 +110,7 @@ func New(o Options) *Handler {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	h := &Handler{fixed: o}
-	h.Reload(o)
+	h.Reload(o) // also takes o.Transport
 	h.rp = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(o.Upstream)
@@ -121,7 +122,7 @@ func New(o Options) *Handler {
 			return restoreResponse(resp, &cur)
 		},
 		FlushInterval: -1, // stream SSE immediately
-		Transport:     o.Transport,
+		Transport:     roundTripFunc(h.roundTrip),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if !errors.Is(err, context.Canceled) { // the client went away: not an upstream failure
 				o.Stats.fail()
@@ -133,11 +134,33 @@ func New(o Options) *Handler {
 	return h
 }
 
+// roundTripFunc adapts the handler's current transport to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// roundTrip sends r through the transport that is current now, so a reload
+// can switch the network settings without a new ReverseProxy.
+func (h *Handler) roundTrip(r *http.Request) (*http.Response, error) {
+	if t := h.cur.Load().transport; t != nil {
+		return t.RoundTrip(r)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 // Reload replaces Engine, Restore, DryRun, MaxBody and ScanTimeout with the
-// values of o; the other fields of o are ignored. Requests in flight finish
-// with the settings they started with.
+// values of o, and Transport when o has one (nil keeps the current one); the
+// other fields of o are ignored. Requests in flight finish with the settings
+// they started with. The caller closes the idle connections of a replaced
+// transport.
 func (h *Handler) Reload(o Options) {
-	h.cur.Store(&live{engine: o.Engine, restore: o.Restore, dryRun: o.DryRun, maxBody: o.MaxBody, scanTimeout: o.ScanTimeout})
+	tr := o.Transport
+	if tr == nil {
+		if old := h.cur.Load(); old != nil {
+			tr = old.transport
+		}
+	}
+	h.cur.Store(&live{engine: o.Engine, restore: o.Restore, dryRun: o.DryRun, maxBody: o.MaxBody, scanTimeout: o.ScanTimeout, transport: tr})
 }
 
 // options returns the fixed options with the current engine-level settings.
@@ -186,7 +209,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeAudit(&o, id, r, audit.OutcomeError, len(raw), start, nil)
 		}
-		writeError(w, status, ErrorKindError, "ailter: "+msg, nil)
+		writeError(w, status, ErrorKindError, vocab.ProductName+": "+msg, nil)
 		return
 	}
 	if raw == nil { // empty body: forward unchanged
@@ -209,7 +232,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if outcome == audit.OutcomeBlocked {
 		o.Stats.block()
 		writeError(w, http.StatusForbidden, ErrorKindBlocked,
-			"ailter: request blocked: "+sess.FirstBlock(), sess.Blocked)
+			vocab.ProductName+": request blocked: "+sess.FirstBlock(), sess.Blocked)
 		return
 	}
 	body := res.out

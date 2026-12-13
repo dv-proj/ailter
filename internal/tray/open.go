@@ -37,15 +37,6 @@ func StartArgs(config string) []string {
 	return args
 }
 
-// StartCommand builds the detached "ailter serve" command: no console window
-// on Windows, a new session elsewhere, no inherited stdio. Starting it does
-// not tie it to the tray: quitting the tray never stops it.
-func StartCommand(ailter, config string) *exec.Cmd {
-	cmd := exec.Command(ailter, StartArgs(config)...)
-	detach(cmd)
-	return cmd
-}
-
 // Launch starts cmd and reaps it in the background, without waiting.
 func Launch(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {

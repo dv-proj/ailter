@@ -64,6 +64,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "-help") {
 		args = []string{string(vocab.CmdHelp)}
 	}
+	if bareRun(args) {
+		createFirstRunConfig(stderr, getenv)
+	}
 	cmd := vocab.CmdServe
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = vocab.Command(args[0]), args[1:]
@@ -81,6 +84,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return runTask(cmd, args, stdout, stderr, getenv)
 	case vocab.CmdReload:
 		return runReload(args, stdout, stderr, getenv)
+	case vocab.CmdStop:
+		return runStop(args, stdout, stderr, getenv)
 	case vocab.CmdVersion:
 		fmt.Fprintln(stdout, vocab.Ailter, buildVersion())
 		return exitOK
@@ -110,7 +115,8 @@ func usage(w io.Writer) {
   ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N] [-replace-config]   (Windows: run at logon via Task Scheduler)
   ailter uninstall
   ailter status [-config f]
-  ailter reload [-config f] [-status addr]   (apply the config file to the running ailter)
+  ailter reload [-config f] [-status addr]   (apply the config file to the running AIlter)
+  ailter stop [-config f] [-status addr]     (stop the running AIlter through its status port)
   ailter version                               (also -version)
 `)
 }
@@ -229,8 +235,10 @@ func printExplain(w io.Writer, cfg *config.Config, header bool) error {
 // listeners are open. load, if not nil, reads the configs again for a reload
 // request on the status port.
 func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, stderr io.Writer, ready func([]net.Addr)) int {
+	ctx, stopServe := context.WithCancel(ctx) // status shutdown cancels it, like a signal does
+	defer stopServe()
 	if want := cfgs[0].StatusListen; want != config.StatusOff && ailterAnswers(want) {
-		failf(stderr, "another ailter is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed", want)
+		failf(stderr, "another %s is already running (status port %s answers). Stop it first; one config file can hold several upstreams, so a second process is not needed", vocab.ProductName, want)
 		return exitRuntime
 	}
 	logs := map[string]io.Writer{}
@@ -313,21 +321,21 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 		up, _ := url.Parse(cfg.Upstream)
 		tr, err := netx.New(cfg.Network.Net())
 		if err != nil {
-			failf(stderr, "config: network: %v", err)
+			failf(stderr, "%v", networkErr(err))
 			return exitConfig
 		}
 		closers = append(closers, tr.CloseIdleConnections)
 		stats := &proxy.Stats{}
 		o := liveOptions(cfg, eng)
-		o.Upstream, o.Log, o.Audit, o.Stats = up, log, aw, stats
+		o.Upstream, o.Log, o.Audit, o.Stats, o.Transport = up, log, aw, stats, tr
 		handler := proxy.New(o)
-		live = append(live, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc()})
+		live = append(live, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc(), network: cfg.Network, tr: tr})
 		units = append(units, unit{log: log, name: cfg.Name(), upstream: netx.RedactProxy(up.String()), handler: handler, stats: stats, announce: func() {
 			attrs := []any{vocab.LogListen, cfg.Listen, vocab.LogUpstream, netx.RedactProxy(up.String()), vocab.LogMode, cfg.Mode, vocab.LogEntities, eng.Names()}
 			if statusAddr != "" {
 				attrs = append(attrs, vocab.LogStatus, statusAddr)
 			}
-			log.Info("ailter started", attrs...)
+			log.Info(vocab.ProductName+" started", attrs...)
 			bind := cfg.Network.Bind
 			if bind == "" {
 				bind = "none"
@@ -374,9 +382,14 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 			for i, u := range units {
 				entries[i] = status.Entry{Name: u.name, Listen: lns[i].Addr().String(), Upstream: u.upstream, Mode: u.handler.Mode, Stats: u.stats}
 			}
-			so := status.Options{Version: buildVersion(), Started: started, Entries: entries}
+			cfgState := status.NewConfigState(started)
+			so := status.Options{Version: buildVersion(), Host: hostName(), Started: started, Entries: entries, Config: cfgState,
+				ShutdownAllowed: cfgs[0].StatusShutdown, Shutdown: func() {
+					statusLog.Info("shutdown requested through the status port")
+					stopServe()
+				}}
 			if load != nil {
-				so.Reload = (&reloader{load: load, units: live, statusListen: cfgs[0].StatusListen, log: statusLog}).reload
+				so.Reload = (&reloader{load: load, units: live, statusListen: cfgs[0].StatusListen, shutdown: cfgs[0].StatusShutdown, log: statusLog, state: cfgState}).reload
 			}
 			statusSrv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: status.New(so)}
 			go func() {
@@ -440,12 +453,15 @@ func checkServe(cfg *config.Config, stderr io.Writer) int {
 	return exitOK
 }
 
+// networkErr is the error of a network block that cannot be built.
+func networkErr(err error) error { return fmt.Errorf("config: network: %v", err) }
+
 // checkNetwork builds the outbound transport of cfg and drops it again, to
 // find out whether the network settings are usable.
 func checkNetwork(cfg *config.Config) error {
 	tr, err := netx.New(cfg.Network.Net())
 	if err != nil {
-		return fmt.Errorf("config: network: %v", err)
+		return networkErr(err)
 	}
 	tr.CloseIdleConnections()
 	return nil

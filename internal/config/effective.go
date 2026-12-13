@@ -31,24 +31,25 @@ type effCustom struct {
 }
 
 type effective struct {
-	Listen        string               `json:"listen"`
-	StatusListen  string               `json:"status_listen"`
-	AllowRemote   bool                 `json:"allow_remote"`
-	Upstream      string               `json:"upstream"`
-	Mode          mode.Mode            `json:"mode"`
-	Restore       bool                 `json:"restore"`
-	Placeholder   string               `json:"placeholder"`
-	MaxBodyMB     int                  `json:"max_body_mb"`
-	ScanTimeoutMS int                  `json:"scan_timeout_ms"`
-	CacheMB       int                  `json:"cache_mb"`
-	Allow         []string             `json:"allow"`
-	Exclude       []string             `json:"exclude"`
-	JSON          JSONConfig           `json:"json"`
-	Log           LogConfig            `json:"log"`
-	Audit         AuditConfig          `json:"audit"`
-	Network       NetworkConfig        `json:"network"`
-	Modules       map[string]effModule `json:"modules"`
-	Custom        []effCustom          `json:"custom"`
+	Listen         string               `json:"listen"`
+	StatusListen   string               `json:"status_listen"`
+	StatusShutdown bool                 `json:"status_shutdown"`
+	AllowRemote    bool                 `json:"allow_remote"`
+	Upstream       string               `json:"upstream"`
+	Mode           mode.Mode            `json:"mode"`
+	Restore        bool                 `json:"restore"`
+	Placeholder    string               `json:"placeholder"`
+	MaxBodyMB      int                  `json:"max_body_mb"`
+	ScanTimeoutMS  int                  `json:"scan_timeout_ms"`
+	CacheMB        int                  `json:"cache_mb"`
+	Allow          []string             `json:"allow"`
+	Exclude        []string             `json:"exclude"`
+	JSON           JSONConfig           `json:"json"`
+	Log            LogConfig            `json:"log"`
+	Audit          AuditConfig          `json:"audit"`
+	Network        NetworkConfig        `json:"network"`
+	Modules        map[string]effModule `json:"modules"`
+	Custom         []effCustom          `json:"custom"`
 }
 
 func nz(s []string) []string {
@@ -61,7 +62,7 @@ func nz(s []string) []string {
 // Effective returns the config with every default filled in, as indented JSON.
 func (c *Config) Effective() ([]byte, error) {
 	e := effective{
-		Listen: c.Listen, StatusListen: c.StatusListen, AllowRemote: c.AllowRemote, Upstream: c.Upstream, Mode: c.Mode,
+		Listen: c.Listen, StatusListen: c.StatusListen, StatusShutdown: c.StatusShutdown, AllowRemote: c.AllowRemote, Upstream: c.Upstream, Mode: c.Mode,
 		Restore: c.Restore, Placeholder: c.Placeholder, MaxBodyMB: c.MaxBodyMB,
 		ScanTimeoutMS: c.ScanTimeoutMS, CacheMB: c.CacheMB, Allow: nz(c.Allow), Exclude: nz(c.Exclude),
 		JSON: c.JSON, Log: c.Log, Audit: c.Audit,

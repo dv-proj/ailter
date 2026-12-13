@@ -19,6 +19,7 @@ import (
 
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/platform"
+	"github.com/dv-proj/ailter/internal/tray"
 	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
@@ -140,7 +141,7 @@ type taskSpec struct {
 // buildTaskXML renders the proxy task definition (schema 1.2).
 func buildTaskXML(userID, exe, cfg string) string {
 	return renderTaskXML(userID, taskSpec{
-		description: "ailter local filtering proxy",
+		description: vocab.ProductName + " local filtering proxy",
 		exe:         exe, args: taskArguments(cfg), restart: true,
 	})
 }
@@ -149,7 +150,7 @@ func buildTaskXML(userID, exe, cfg string) string {
 // restart policy, no time limit, hidden, one instance.
 func buildTrayTaskXML(userID, exe, cfg string) string {
 	return renderTaskXML(userID, taskSpec{
-		description: "ailter tray icon (status of the local filtering proxy)",
+		description: vocab.ProductName + " tray icon (status of the local filtering proxy)",
 		exe:         exe, args: trayTaskArguments(cfg),
 	})
 }
@@ -441,7 +442,7 @@ func ensureFiles(cfg, logPath string, statusPort int, replace bool, stdout io.Wr
 			return false, fmt.Errorf("the existing config %s is invalid: %v", cfg, lerr)
 		}
 		if statusPort > 0 && all[0].StatusListen == config.StatusOff {
-			fmt.Fprintf(stdout, "  note: the status port is off in %s, so the tray icon has nothing to show.\n  Add \"status_listen\": \"127.0.0.1:%d\" to the config (or to \"_default\") and restart ailter.\n", cfg, statusPort)
+			fmt.Fprintf(stdout, "  note: the status port is off in %s, so the tray icon has nothing to show.\n  Add \"status_listen\": \"127.0.0.1:%d\" to the config (or to \"_default\") and restart %s.\n", cfg, statusPort, vocab.ProductName)
 		}
 		for _, c := range all {
 			if c.Log.Path == "" {
@@ -563,5 +564,34 @@ func doStatus(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(s
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
+	if want := cfgs[0].StatusListen; want != config.StatusOff {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if st, err := (&tray.Client{Base: tray.NormalizeAddr(want)}).Fetch(ctx); err == nil {
+			printConfigState(stdout, st)
+		}
+	}
 	return exitOK
+}
+
+// printConfigState writes when the running config was loaded and the last
+// refused reload, if any, the same facts the tray shows.
+func hostName() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+func printConfigState(w io.Writer, st *wire.Status) {
+	if st.Host != "" {
+		fmt.Fprintln(w, "host:", st.Host)
+	}
+	if l := tray.LoadedLine(st, time.Now()); l != "" {
+		fmt.Fprintln(w, l)
+	}
+	if st.LastError != "" {
+		fmt.Fprintln(w, "Last error:", st.LastError)
+	}
 }

@@ -167,4 +167,4 @@ jobs:
             git tag -f "$TAG" "$GITHUB_SHA"
             git push -f origin "refs/tags/$TAG"
           fi
-          gh release create "$TAG" build/dist/* --draft --verify-tag --title "ailter $TAG" --generate-notes
+          gh release create "$TAG" build/dist/* --draft --verify-tag --title "AIlter $TAG" --generate-notes

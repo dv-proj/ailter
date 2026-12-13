@@ -6,7 +6,7 @@ import "testing"
 // reload or listed in restartSettings, so a new setting must be classified.
 func TestReloadClassification(t *testing.T) {
 	applied := []string{"allow_remote", keyMode, "restore", "placeholder", "max_body_mb", "scan_timeout_ms",
-		"cache_mb", "allow", "exclude", string(LogFormatJSON), "modules", "custom"}
+		"cache_mb", "allow", "exclude", string(LogFormatJSON), "modules", "custom", keyNetwork}
 	known := map[string]bool{}
 	for _, s := range restartSettings {
 		known[s.key] = true

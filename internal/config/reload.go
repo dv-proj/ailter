@@ -6,9 +6,9 @@ import (
 )
 
 // restartSettings are the top-level settings that a running proxy cannot take
-// over from a reloaded config: the sockets, the transport, the log and audit
-// files. Everything else (allow, exclude, modules, custom, mode, limits,
-// placeholder, json, restore) is rebuilt into the engine by a reload.
+// over from a reloaded config: the sockets, the log and audit files.
+// Everything else (allow, exclude, modules, custom, mode, limits,
+// placeholder, json, restore, network) is rebuilt by a reload.
 // TestReloadClassification keeps this table and the Config struct in step.
 var restartSettings = []struct {
 	key  string
@@ -17,7 +17,7 @@ var restartSettings = []struct {
 	{keyListen, func(a, b *Config) []string { return diffIf(keyListen, a.Listen != b.Listen) }},
 	{keyUpstream, func(a, b *Config) []string { return diffIf(keyUpstream, a.Upstream != b.Upstream) }},
 	{KeyStatusListen, func(a, b *Config) []string { return diffIf(KeyStatusListen, a.StatusListen != b.StatusListen) }},
-	{keyNetwork, func(a, b *Config) []string { return structDiff(keyNetwork, a.Network, b.Network) }},
+	{KeyStatusShutdown, func(a, b *Config) []string { return diffIf(KeyStatusShutdown, a.StatusShutdown != b.StatusShutdown) }},
 	{keyLog, func(a, b *Config) []string { return structDiff(keyLog, a.Log, b.Log) }},
 	{keyAudit, func(a, b *Config) []string { return structDiff(keyAudit, a.Audit, b.Audit) }},
 }

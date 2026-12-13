@@ -1,5 +1,5 @@
 #!/bin/sh
-# Removes the ailter executable installed by install.sh (or placed in PATH by hand).
+# Removes the AIlter executable installed by install.sh (or placed in PATH by hand).
 #   curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.sh | sh
 # Env:
 #   AILTER_INSTALL_DIR  directory to look in first (default: $HOME/.local/bin)
@@ -57,7 +57,7 @@ if [ -e "$DIR/ailter" ]; then
 elif target=$(command -v ailter 2>/dev/null) && [ -n "$target" ]; then
   :
 else
-  echo "uninstall: ailter not found in $DIR or in PATH" >&2
+  echo "uninstall: AIlter not found in $DIR or in PATH" >&2
   exit 1
 fi
 

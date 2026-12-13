@@ -1,8 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/vocab"
@@ -40,4 +44,48 @@ func runInit(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return exitRuntime
 	}
 	return exitOK
+}
+
+// bareRun reports whether ailter was started without any parameters: no
+// arguments, or only the serve command.
+func bareRun(args []string) bool {
+	return len(args) == 0 || (len(args) == 1 && args[0] == string(vocab.CmdServe))
+}
+
+// createFirstRunConfig writes the starter config for a bare run when the
+// per-user file is missing, so the first "ailter" already serves every
+// provider. An explicit path (AILTER_CONFIG) is never created. A failure
+// (read-only home, container) is only a warning: serve goes on without a file.
+func createFirstRunConfig(stderr io.Writer, getenv func(string) string) {
+	if getenv(string(vocab.EnvConfig)) != "" {
+		return
+	}
+	cfg := config.DefaultPath(getenv)
+	if cfg == "" {
+		return
+	}
+	if _, err := os.Stat(cfg); err == nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		failf(stderr, "warning: cannot create the starter config %s: %v", cfg, err)
+		return
+	}
+	f, err := os.OpenFile(cfg, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			failf(stderr, "warning: cannot create the starter config %s: %v", cfg, err)
+		}
+		return
+	}
+	_, werr := f.Write(config.StarterJSON("", 0))
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		failf(stderr, "warning: cannot write the starter config %s: %v", cfg, werr)
+		_ = os.Remove(cfg)
+		return
+	}
+	fmt.Fprintf(stderr, string(vocab.Ailter)+": created the starter config %s\n", cfg)
 }

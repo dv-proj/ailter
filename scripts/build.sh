@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and packs ailter exactly as the release does. One script for both
+# Builds and packs AIlter exactly as the release does. One script for both
 # "task build:*" (Taskfile.yml) and .github/workflows/release.yml, so the target
 # list, the flags and the archive names live in one place.
 #

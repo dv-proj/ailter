@@ -1,5 +1,7 @@
 package main
 
+import "github.com/dv-proj/ailter/internal/vocab"
+
 // Literals repeated across the tests of this package.
 const (
 	cfgFileName       = "config.jsonc"
@@ -25,11 +27,14 @@ const (
 	fmtGot            = "got %s"
 	fmtCalls          = "calls %v"
 	fmtPlusV          = "%+v"
+	fmtCodeQ          = "%d %q"
+	fmtCodeOutErr     = "%d %q %q"
 	mailRaw           = "mail a@b.com"
+	mimeTextPlain     = "text/plain"
 	mailMasked        = "mail [EMAIL_1]"
 	httpScheme        = "http://"
 	mimeJSON          = "application/json"
-	startedMsg        = "ailter started"
+	startedMsg        = vocab.ProductName + " started"
 	addrEphemeral     = "127.0.0.1:0"
 )
 

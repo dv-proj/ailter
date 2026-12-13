@@ -10,7 +10,7 @@
 Ailter sits between an AI coding agent (Claude Code, Codex CLI, Aider, OpenCode, Cline, your own script) and the provider's API. It swaps emails, phones, API keys, private keys, card numbers and other sensitive values for placeholders before the request leaves your machine, and puts the originals back into the answer. The model never sees the real values, and the agent keeps working as if nothing happened.
 
 ```
-agent ──► ailter (127.0.0.1:8787) ──► provider API
+agent ──► AIlter (127.0.0.1:8787) ──► provider API
 ```
 
 ```
@@ -30,7 +30,7 @@ It finds API keys and tokens, private keys, `user:pass` in URLs, emails, phones,
 
 ## Install
 
-Pick the line for your system. Both scripts download the release, check its SHA-256, install per user and, at the end, ask whether to run ailter in the background at login (default: no).
+Pick the line for your system. Both scripts download the release, check its SHA-256, install per user and, at the end, ask whether to run AIlter in the background at login (default: no).
 
 **Windows (PowerShell):**
 
@@ -62,7 +62,7 @@ Check it: `ailter version`.
 ailter -name anthropic
 ```
 
-This runs the starter config (one entry per provider, created by the installers or `ailter init`) and selects the `anthropic` entry. Flags such as `-upstream` and `-listen` apply to every config that is started, so combine them with `-name` or with a separate `-config` file. Without a per-user config, `ailter -upstream https://api.anthropic.com` starts a single proxy on `127.0.0.1:8787`.
+This runs the starter config (one entry per provider, created by the installers or `ailter init`) and selects the `anthropic` entry. Flags such as `-upstream` and `-listen` apply to every config that is started, so combine them with `-name` or with a separate `-config` file. Without a per-user config, `ailter -upstream https://api.anthropic.com` starts a single proxy on `127.0.0.1:8787`. A bare `ailter` (no arguments) with no per-user config creates the starter config first and runs it.
 
 Then point the agent at the proxy instead of the provider:
 
@@ -96,7 +96,7 @@ No config is needed to start. A config file is a JSON object of named configs, a
 {"default": {"upstream": "https://api.z.ai", "modules": {"token": "block"}}}
 ```
 
-Settings come from, in order of priority: flags, environment, the config file, built-in defaults. The file is `-config`, then `AILTER_CONFIG`, then the per-user file (`%APPDATA%\ailter\config.jsonc` on Windows, `~/.config/ailter/config.jsonc` elsewhere). Run ailter from a config file to get the status port and the tray icon; one ailter per user is enough, put several upstreams in the same file.
+Settings come from, in order of priority: flags, environment, the config file, built-in defaults. The file is `-config`, then `AILTER_CONFIG`, then the per-user file (`%APPDATA%\ailter\config.jsonc` on Windows, `~/.config/ailter/config.jsonc` elsewhere). Run AIlter from a config file to get the status port and the tray icon; one AIlter per user is enough, put several upstreams in the same file.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -114,6 +114,7 @@ Everything else (examples, the entity table, custom names and hosts, several con
 ## Documentation
 
 - [Manual](docs/MANUAL.md) ([по-русски](docs/MANUAL.ru.md)): installation, usage, configuration, uninstall, development, known issues.
+- [FAQ](docs/FAQ.md) ([по-русски](docs/FAQ.ru.md)): which clients work through the proxy, checking Claude Code on Windows, reading the log.
 - [Specification](docs/SPEC.md): the design, defaults and acceptance tests.
 
 ## Updating
@@ -122,7 +123,7 @@ Run the same install command again. A background service or logon task is kept a
 
 ## Uninstall
 
-Windows: Settings, Apps, ailter (installer), or `uninstall.ps1`. Linux and macOS: `uninstall.sh`, which also stops and removes the background service. Your config and logs stay. All variants, including manual removal and `go install`: [Uninstall](docs/MANUAL.md#uninstall).
+Windows: Settings, Apps, AIlter (installer), or `uninstall.ps1`. Linux and macOS: `uninstall.sh`, which also stops and removes the background service. Your config and logs stay. All variants, including manual removal and `go install`: [Uninstall](docs/MANUAL.md#uninstall).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.sh | sh

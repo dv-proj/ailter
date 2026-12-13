@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/tray"
 	"github.com/dv-proj/ailter/internal/tray/icons"
+	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
 
@@ -27,29 +29,29 @@ func TestFormatDuration(t *testing.T) {
 }
 
 func TestBuildMenuRunning(t *testing.T) {
-	st := &wire.Status{Version: "1.0", UptimeS: 7500, Configs: []wire.ConfigStatus{cfg("zai", mode.Enforce), cfg("kimi", mode.Enforce)}}
+	st := &wire.Status{Version: ver10, UptimeS: 7500, Configs: []wire.ConfigStatus{cfg(nameZai, mode.Enforce), cfg("kimi", mode.Enforce)}}
 	m := tray.BuildMenu(tray.State{Running: true, Status: st}, true)
-	if m.Header != "ailter 1.0: running (up 2h 5m)" {
+	if m.Header != vocab.ProductName+" 1.0: running (up 2h 5m)" {
 		t.Fatalf("header %q", m.Header)
 	}
 	if m.Configs[0] != "zai  127.0.0.1:8787 -> api.z.ai  12 req, 5 redacted" {
 		t.Fatalf("line %q", m.Configs[0])
 	}
-	if m.Icon != icons.Running || m.ShowStart {
-		t.Fatalf("icon %v start %v", m.Icon, m.ShowStart)
+	if m.Icon != icons.Running || m.ShowLaunch {
+		t.Fatalf("icon %v launch %v", m.Icon, m.ShowLaunch)
 	}
-	if m.Tooltip != "ailter: 2 upstreams, 10 redacted" {
+	if m.Tooltip != vocab.ProductName+": 2 upstreams, 10 redacted" {
 		t.Fatalf(fmtTooltip, m.Tooltip)
 	}
 }
 
 func TestBuildMenuStopped(t *testing.T) {
 	m := tray.BuildMenu(tray.State{}, true)
-	if m.Header != "ailter: stopped" || m.Tooltip != "ailter: stopped" || m.Icon != icons.Stopped || !m.ShowStart || len(m.Configs) != 0 {
+	if m.Header != vocab.ProductName+": stopped" || m.Tooltip != vocab.ProductName+": stopped" || m.Icon != icons.Stopped || !m.ShowLaunch || m.ShowStop || len(m.Configs) != 0 {
 		t.Fatalf(fmtPlusV, m)
 	}
-	if tray.BuildMenu(tray.State{}, false).ShowStart {
-		t.Fatal("start shown without the ailter binary")
+	if tray.BuildMenu(tray.State{}, false).ShowLaunch {
+		t.Fatal("launch shown without a launch plan")
 	}
 }
 
@@ -65,18 +67,18 @@ func TestBuildMenuDryRun(t *testing.T) {
 	if !strings.HasSuffix(m.Tooltip, "(dry_run)") {
 		t.Fatalf(fmtTooltip, m.Tooltip)
 	}
-	if m.Header != "ailter: running (up 0s)" {
+	if m.Header != vocab.ProductName+": running (up 0s)" {
 		t.Fatalf("header without version: %q", m.Header)
 	}
 }
 
 func TestZeroAndOneConfig(t *testing.T) {
 	m := tray.BuildMenu(tray.State{Running: true, Status: &wire.Status{}}, false)
-	if len(m.Configs) != 0 || m.Tooltip != "ailter: 0 upstreams, 0 redacted" || m.Icon != icons.Running {
+	if len(m.Configs) != 0 || m.Tooltip != vocab.ProductName+": 0 upstreams, 0 redacted" || m.Icon != icons.Running {
 		t.Fatalf(fmtPlusV, m)
 	}
 	one := tray.BuildMenu(tray.State{Running: true, Status: &wire.Status{Configs: []wire.ConfigStatus{cfg("a", "")}}}, false)
-	if one.Tooltip != "ailter: 1 upstream, 5 redacted" {
+	if one.Tooltip != vocab.ProductName+": 1 upstream, 5 redacted" {
 		t.Fatalf(fmtTooltip, one.Tooltip)
 	}
 }
@@ -121,7 +123,7 @@ func TestBlockedErrorsOnlyWhenNonZero(t *testing.T) {
 func TestUpstreamHost(t *testing.T) {
 	long := "https://" + strings.Repeat("a", 80) + ".example.com:8443/path"
 	got := tray.UpstreamHost(long)
-	if len([]rune(got)) != tray.MaxHostLen || !strings.HasSuffix(got, "...") {
+	if len([]rune(got)) != tray.MaxHostLen || !strings.HasSuffix(got, ellipsis) {
 		t.Fatalf("long: %q", got)
 	}
 	for in, want := range map[string]string{
@@ -157,8 +159,45 @@ func TestSelectIcon(t *testing.T) {
 
 func TestBuildMenuOff(t *testing.T) {
 	m := tray.BuildMenu(tray.State{Off: true}, true)
-	if m.Header != "ailter: status port is off (set status_listen in the config)" || m.Tooltip != "ailter: status port is off" ||
-		m.Icon != icons.Stopped || m.ShowStart || len(m.Configs) != 0 {
+	if m.Header != vocab.ProductName+": status port is off (set status_listen in the config)" || m.Tooltip != vocab.ProductName+": status port is off" ||
+		m.Icon != icons.Stopped || m.ShowLaunch || m.ShowStop || len(m.Configs) != 0 {
 		t.Fatalf(fmtPlusV, m)
+	}
+}
+
+func TestMenuConfigLoadedAndLastError(t *testing.T) {
+	now := time.Now().UTC()
+	st := &wire.Status{ConfigLoadedAt: now.Format(time.RFC3339)}
+	m := tray.BuildMenu(tray.State{Running: true, Status: st}, false)
+	if want := "Config loaded " + now.Local().Format("15:04:05"); m.Loaded != want || m.LastError != "" {
+		t.Errorf("loaded %q error %q, want %q", m.Loaded, m.LastError, want)
+	}
+	old := now.Add(-48 * time.Hour)
+	if got := tray.LoadedLine(&wire.Status{ConfigLoadedAt: old.Format(time.RFC3339)}, now); got != "Config loaded "+old.Local().Format("2006-01-02 15:04:05") {
+		t.Errorf("old: %q", got)
+	}
+	if got := tray.LoadedLine(&wire.Status{}, now); got != "" {
+		t.Errorf("no time: %q", got)
+	}
+	long := strings.Repeat("word\n", 60)
+	st.LastError = long
+	m = tray.BuildMenu(tray.State{Running: true, Status: st}, false)
+	if !strings.HasPrefix(m.LastError, "Last error: word word") || strings.Contains(m.LastError, "\n") || len([]rune(m.LastError)) > len("Last error: ")+100 {
+		t.Errorf("error line %q", m.LastError)
+	}
+	if !strings.Contains(m.Tooltip, "Last error: word") {
+		t.Errorf("tooltip %q", m.Tooltip)
+	}
+}
+
+func TestHeaderHost(t *testing.T) {
+	st := &wire.Status{Version: ver10, UptimeS: 5, Configs: []wire.ConfigStatus{cfg(nameZai, mode.Enforce)}}
+	if h := tray.Header(st); h != vocab.ProductName+" 1.0: running (up 5s)" {
+		t.Errorf("no host: %q", h)
+	}
+	st.Host = "box"
+	m := tray.BuildMenu(tray.State{Running: true, Status: st}, false)
+	if m.Header != vocab.ProductName+" 1.0 on box: running (up 5s)" || !strings.HasPrefix(m.Tooltip, vocab.ProductName+" on box: ") {
+		t.Errorf("header %q tooltip %q", m.Header, m.Tooltip)
 	}
 }

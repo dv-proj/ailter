@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dv-proj/ailter/internal/tray"
+	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
 
@@ -32,12 +33,12 @@ func TestBuildMenuReloadItem(t *testing.T) {
 }
 
 func TestBuildMenuNote(t *testing.T) {
-	st := &wire.Status{Version: "1.0", UptimeS: 5}
+	st := &wire.Status{Version: ver10, UptimeS: 5}
 	m := tray.BuildMenu(tray.State{Running: true, Status: st, Note: "reloaded"}, true)
-	if m.Header != "ailter 1.0: running (up 5s) (reloaded)" || m.Tooltip != "ailter: 0 upstreams, 0 redacted: reloaded" {
+	if m.Header != vocab.ProductName+" 1.0: running (up 5s) (reloaded)" || m.Tooltip != vocab.ProductName+": 0 upstreams, 0 redacted: reloaded" {
 		t.Errorf(fmtPlusV, m)
 	}
-	if m := tray.BuildMenu(tray.State{Note: "reload failed: no answer from ailter"}, false); m.Header != "ailter: stopped (reload failed: no answer from ailter)" {
+	if m := tray.BuildMenu(tray.State{Note: "reload failed: no answer from " + vocab.ProductName}, false); m.Header != vocab.ProductName+": stopped (reload failed: no answer from "+vocab.ProductName+")" {
 		t.Errorf("%q", m.Header)
 	}
 	if m := tray.BuildMenu(tray.State{Off: true, Note: "x"}, false); m.Header != tray.OffHeader || m.Tooltip != tray.OffTooltip {
@@ -59,14 +60,14 @@ func TestReloadNote(t *testing.T) {
 		"restart": {&wire.Reload{Applied: []string{"a"}, RestartNeeded: []wire.RestartEntry{
 			{Config: "a", Fields: []string{"listen"}}, {Fields: []string{"status_listen"}}}}, nil, "reloaded, restart needed: a: listen; status_listen"},
 		"refused":   {nil, &tray.ReloadError{Code: 400, Msg: "config: mode: bad\nsecond line"}, "reload failed: config: mode: bad second line"},
-		"no answer": {nil, errors.New("dial tcp: refused"), "reload failed: no answer from ailter"},
+		"no answer": {nil, errors.New("dial tcp: refused"), "reload failed: no answer from " + vocab.ProductName},
 	} {
 		if got := tray.ReloadNote(tc.res, tc.err); got != tc.want {
-			t.Errorf("%s: %q, want %q", name, got, tc.want)
+			t.Errorf(fmtGotWant, name, got, tc.want)
 		}
 	}
 	got := tray.ReloadNote(nil, &tray.ReloadError{Msg: long})
-	if r := []rune(got); len(r) > len("reload failed: ")+tray.MaxNoteLen || !strings.HasSuffix(got, "...") {
+	if r := []rune(got); len(r) > len("reload failed: ")+tray.MaxNoteLen || !strings.HasSuffix(got, ellipsis) {
 		t.Errorf("long error not capped: %d runes", len(r))
 	}
 }

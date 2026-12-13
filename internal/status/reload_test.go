@@ -66,7 +66,7 @@ func TestReloadOK(t *testing.T) {
 		}
 	}
 	if calls.Load() != 3 {
-		t.Errorf("calls %d", calls.Load())
+		t.Errorf(fmtCallsN, calls.Load())
 	}
 }
 
@@ -75,7 +75,7 @@ func TestReloadInvalidConfigIs400(t *testing.T) {
 	resp, body := post(t, srv.URL, jsonHdr)
 	var eb wire.ErrorBody
 	if resp.StatusCode != http.StatusBadRequest || json.Unmarshal([]byte(body), &eb) != nil || eb.Error != "config: listen: bad" {
-		t.Errorf("%d %s", resp.StatusCode, body)
+		t.Errorf(fmtCodeBody, resp.StatusCode, body)
 	}
 }
 
@@ -85,14 +85,14 @@ func TestReloadRejectsCrossSiteRequests(t *testing.T) {
 		hdr  map[string]string
 		code int
 	}{
-		"origin":           {map[string]string{hdrContentType: wire.MimeJSON, hdrOrigin: "https://evil.example"}, http.StatusForbidden},
+		"origin":           {map[string]string{hdrContentType: wire.MimeJSON, hdrOrigin: evilOrigin}, http.StatusForbidden},
 		"null origin":      {map[string]string{hdrContentType: wire.MimeJSON, hdrOrigin: "null"}, http.StatusForbidden},
 		"empty origin":     {map[string]string{hdrContentType: wire.MimeJSON, hdrOrigin: ""}, http.StatusForbidden},
 		"no content type":  {nil, http.StatusUnsupportedMediaType},
 		"form":             {map[string]string{hdrContentType: "application/x-www-form-urlencoded"}, http.StatusUnsupportedMediaType},
 		"text plain":       {map[string]string{hdrContentType: mimePlain}, http.StatusUnsupportedMediaType},
 		"json lookalike":   {map[string]string{hdrContentType: "application/jsonx"}, http.StatusUnsupportedMediaType},
-		"origin and form":  {map[string]string{hdrContentType: mimePlain, hdrOrigin: "https://evil.example"}, http.StatusForbidden},
+		"origin and form":  {map[string]string{hdrContentType: mimePlain, hdrOrigin: evilOrigin}, http.StatusForbidden},
 		"garbage type":     {map[string]string{hdrContentType: ";;;"}, http.StatusUnsupportedMediaType},
 		"suffix json type": {map[string]string{hdrContentType: "application/vnd.api+json"}, http.StatusUnsupportedMediaType},
 	}
@@ -113,7 +113,7 @@ func TestReloadRejectsCrossSiteRequests(t *testing.T) {
 
 func TestReloadMethods(t *testing.T) {
 	srv, calls := reloadServer(t, func() (*wire.Reload, error) { return &wire.Reload{}, nil })
-	for _, m := range []string{http.MethodGet, "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS"} {
+	for _, m := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodHead, http.MethodPatch, "OPTIONS"} {
 		req, _ := http.NewRequest(m, srv.URL+wire.ReloadPath, nil)
 		req.Header.Set(hdrContentType, wire.MimeJSON)
 		resp, err := http.DefaultClient.Do(req)
@@ -126,7 +126,7 @@ func TestReloadMethods(t *testing.T) {
 		}
 	}
 	if calls.Load() != 0 {
-		t.Errorf("calls %d", calls.Load())
+		t.Errorf(fmtCallsN, calls.Load())
 	}
 }
 

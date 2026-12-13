@@ -319,7 +319,7 @@ func TestStatusListenShared(t *testing.T) {
 	}
 	// conflict names both configs
 	_, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"127.0.0.1:9301"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`)
-	if err == nil || !strings.Contains(err.Error(), `"a"`) || !strings.Contains(err.Error(), `"b"`) || !strings.Contains(err.Error(), config.KeyStatusListen) {
+	if err == nil || !strings.Contains(err.Error(), quotedA) || !strings.Contains(err.Error(), quotedB) || !strings.Contains(err.Error(), config.KeyStatusListen) {
 		t.Errorf("conflict: %v", err)
 	}
 	if _, err = load(`{"a":{"listen":"127.0.0.1:1","status_listen":"off"},"b":{"listen":"127.0.0.1:2","status_listen":"127.0.0.1:9302"}}`); err == nil {
@@ -327,7 +327,7 @@ func TestStatusListenShared(t *testing.T) {
 	}
 	// equal to the listen of another config
 	_, err = load(`{"a":{"listen":"127.0.0.1:9400","status_listen":"127.0.0.1:9401"},"b":{"listen":"127.0.0.1:9401"}}`)
-	if err == nil || !strings.Contains(err.Error(), msgSameAddr) || !strings.Contains(err.Error(), `"b"`) {
+	if err == nil || !strings.Contains(err.Error(), msgSameAddr) || !strings.Contains(err.Error(), quotedB) {
 		t.Errorf("equal to another listen: %v", err)
 	}
 	// off never collides
@@ -360,5 +360,51 @@ func TestBadActionRejected(t *testing.T) {
 		if _, err := config.Parse([]byte(doc)); err == nil {
 			t.Errorf("%s accepted", doc)
 		}
+	}
+}
+
+func TestStatusShutdown(t *testing.T) {
+	c, err := config.Parse([]byte(`{}`))
+	if err != nil || !c.StatusShutdown {
+		t.Fatalf("default must be true: %v %v", err, c.StatusShutdown)
+	}
+	c, err = config.Parse([]byte(`{"status_shutdown":false}`))
+	if err != nil || c.StatusShutdown {
+		t.Fatalf("false must load: %v %v", err, c.StatusShutdown)
+	}
+	vals, err := c.Explain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, v := range vals {
+		if v.Path == config.KeyStatusShutdown {
+			found = v.Value == "false"
+		}
+	}
+	if !found {
+		t.Error("status_shutdown is not in explain")
+	}
+}
+
+func TestStatusShutdownShared(t *testing.T) {
+	load := func(doc string) ([]*config.Config, error) {
+		f := filepath.Join(t.TempDir(), "c.json")
+		if err := os.WriteFile(f, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return config.LoadAll(config.Overrides{Config: f}, func(string) string { return "" })
+	}
+	all, err := load(`{"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:2","status_shutdown":false}}`)
+	if err != nil || all[0].StatusShutdown || all[1].StatusShutdown {
+		t.Fatalf("one config sets it, all must follow: %v", err)
+	}
+	all, err = load(`{"_default":{"status_shutdown":false},"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:2"}}`)
+	if err != nil || all[0].StatusShutdown || all[1].StatusShutdown {
+		t.Fatalf("defaults block: %v", err)
+	}
+	_, err = load(`{"a":{"listen":"127.0.0.1:1","status_shutdown":true},"b":{"listen":"127.0.0.1:2","status_shutdown":false}}`)
+	if err == nil || !strings.Contains(err.Error(), config.KeyStatusShutdown) || !strings.Contains(err.Error(), quotedA) || !strings.Contains(err.Error(), quotedB) {
+		t.Errorf("disagreeing configs must fail: %v", err)
 	}
 }

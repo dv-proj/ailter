@@ -3,9 +3,12 @@ package filter_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/dv-proj/ailter/internal/filter"
 )
 
 func TestJSONPreservesStructure(t *testing.T) {
@@ -55,7 +58,7 @@ func TestBinarySkip(t *testing.T) {
 	b64 := strings.Repeat("QUJD0123+/", 30000) // 300 KB, would match phone/token templates
 	in := `{"source":{"type":"base64","media_type":"image/png","data":"` + b64 + `"},"u":"data:image/png;base64,` + b64[:900] + `","t":"x@y.com"}`
 	out := string(engine(t, "").NewSession().RedactJSON([]byte(in)))
-	want := strings.Replace(in, mailXY, "[EMAIL_1]", 1)
+	want := strings.Replace(in, mailXY, phEmail1, 1)
 	if out != want {
 		t.Errorf("binary data changed or email missed (len %d vs %d)", len(out), len(want))
 	}
@@ -325,5 +328,38 @@ func TestSkipKeysEmbedded(t *testing.T) {
 	in = `{"arguments":"{\"signature\":\"call 8 916 123-45-67\"}"}`
 	if out := string(e.NewSession().RedactJSON([]byte(in))); out != in {
 		t.Errorf(fmtGotS, out)
+	}
+}
+
+const phEmail1 = "[EMAIL_1]"
+
+const toolsBody = `{"model":"m","messages":[{"role":"user","content":"mail user@hots.com"}],` +
+	`"tools":[{"name":"Bash","description":"timeout default 120000, max 600000, 1234567890","input_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","note":"a@b.com \\\" ]}"}}]` +
+	`,"functions":[{"x":"c@d.com"}],"functionDeclarations":"e@f.com","function_declarations":{"y":"g@h.com"},"after":"i@j.com"}`
+
+func TestToolDefinitionsSkipped(t *testing.T) {
+	out := string(engine(t, "").NewSession().RedactJSON([]byte(toolsBody)))
+	want := strings.NewReplacer("user@hots.com", phEmail1, "i@j.com", "[EMAIL_2]").Replace(toolsBody)
+	if out != want {
+		t.Errorf("got %s\nwant %s", out, want)
+	}
+}
+
+func TestToolsKeyOnlyAtTopLevel(t *testing.T) {
+	out := string(engine(t, "").NewSession().RedactJSON([]byte(`{"messages":[{"tools":"a@b.com"}]}`)))
+	if strings.Contains(out, "a@b.com") {
+		t.Errorf("nested tools key must be scanned: %s", out)
+	}
+}
+
+func TestToolDefKeysDocumented(t *testing.T) {
+	spec, err := os.ReadFile("../../docs/SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range filter.ToolDefKeys() {
+		if !strings.Contains(string(spec), "`"+k+"`") {
+			t.Errorf("SPEC.md does not document %s", k)
+		}
 	}
 }

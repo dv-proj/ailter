@@ -71,39 +71,78 @@ type ReloadError struct {
 
 func (e *ReloadError) Error() string { return e.Msg }
 
-// Reload asks the proxy to read its config file again. An error that is a
-// *ReloadError is an answer of the proxy; any other error means no answer.
-func (c *Client) Reload(ctx context.Context) (*wire.Reload, error) {
+// post sends an empty JSON POST to path and returns the status code and body.
+func (c *Client) post(ctx context.Context, path string, timeout time.Duration) (int, []byte, error) {
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	ctx, cancel := context.WithTimeout(ctx, ReloadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+wire.ReloadPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+path, nil)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", wire.MimeJSON)
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= http.StatusMultipleChoices {
 		var eb wire.ErrorBody
 		if json.Unmarshal(body, &eb) != nil || eb.Error == "" {
 			eb.Error = resp.Status
 		}
-		return nil, &ReloadError{Code: resp.StatusCode, Msg: eb.Error}
+		return resp.StatusCode, []byte(eb.Error), nil
+	}
+	return resp.StatusCode, body, nil
+}
+
+// Reload asks the proxy to read its config file again. An error that is a
+// *ReloadError is an answer of the proxy; any other error means no answer.
+func (c *Client) Reload(ctx context.Context) (*wire.Reload, error) {
+	code, body, err := c.post(ctx, wire.ReloadPath, ReloadTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, &ReloadError{Code: code, Msg: string(body)}
 	}
 	var res wire.Reload
 	if err := json.Unmarshal(body, &res); err != nil {
 		return nil, fmt.Errorf("reload: bad JSON: %w", err)
 	}
 	return &res, nil
+}
+
+// ShutdownError is the proxy refusing to stop: status_shutdown is false (403),
+// or the request was rejected.
+type ShutdownError struct {
+	Code int    // HTTP status
+	Msg  string // text of the proxy, or the HTTP status line
+}
+
+func (e *ShutdownError) Error() string { return e.Msg }
+
+// Shutdown asks the proxy to stop. Nil means it accepted (202) and is
+// stopping; an error that is a *ShutdownError is an answer of the proxy; any
+// other error means no answer.
+func (c *Client) Shutdown(ctx context.Context) error {
+	code, body, err := c.post(ctx, wire.ShutdownPath, RequestTimeout)
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted {
+		msg := string(body)
+		if code < http.StatusMultipleChoices {
+			msg = fmt.Sprintf("unexpected answer %d", code)
+		}
+		return &ShutdownError{Code: code, Msg: msg}
+	}
+	return nil
 }

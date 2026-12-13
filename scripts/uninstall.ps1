@@ -1,4 +1,4 @@
-# Removes ailter installed by install.ps1 (or the zip archive): the logon tasks (proxy and tray icon), the files and the PATH entry.
+# Removes AIlter installed by install.ps1 (or the zip archive): the logon tasks (proxy and tray icon), the files and the PATH entry.
 #   irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/uninstall.ps1 | iex
 # Env:
 #   AILTER_INSTALL_DIR  directory to clean (default: %LOCALAPPDATA%\ailter)
@@ -21,7 +21,15 @@ try {
   Get-Process -Name 'ailter-tray' -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $trayExe } | Stop-Process -Force -ErrorAction SilentlyContinue
 } catch {}
-# Only the default folder belongs to ailter alone. A custom AILTER_INSTALL_DIR may be a shared bin folder:
+# The Start menu shortcut, only when it points at our tray exe
+try {
+  $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'AIlter.lnk'
+  if (Test-Path $lnk) {
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+    if ($target -eq $trayExe) { Remove-Item -Force $lnk }
+  }
+} catch {}
+# Only the default folder belongs to AIlter alone. A custom AILTER_INSTALL_DIR may be a shared bin folder:
 # remove just our files there and the folder itself only when it is empty.
 $default = Join-Path $env:LOCALAPPDATA 'ailter'
 if ($dir -eq $default) {
@@ -32,7 +40,7 @@ if ($dir -eq $default) {
   if (-not (Get-ChildItem -Path $dir -Force)) { Remove-Item -Force $dir }
 }
 $gone = -not (Test-Path $dir)
-Write-Host $(if ($gone) { "Removed $dir" } else { "Removed ailter from $dir (other files are left)" })
+Write-Host $(if ($gone) { "Removed $dir" } else { "Removed AIlter from $dir (other files are left)" })
 
 if ($env:AILTER_NO_PATH -ne '1') {
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
