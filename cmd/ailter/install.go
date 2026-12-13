@@ -418,14 +418,6 @@ func doStatus(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(s
 
 // printConfigState writes when the running config was loaded and the last
 // refused reload, if any, the same facts the tray shows.
-func hostName() string {
-	h, err := os.Hostname()
-	if err != nil {
-		return ""
-	}
-	return h
-}
-
 func printConfigState(w io.Writer, st *wire.Status) {
 	if st.Host != "" {
 		fmt.Fprintln(w, "host:", st.Host)

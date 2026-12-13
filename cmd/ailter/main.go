@@ -590,6 +590,15 @@ func runCheck(args []string, stdout, stderr io.Writer, getenv func(string) strin
 	return exitOK
 }
 
+// hostName is the machine name shown by the status endpoint; "" when unknown.
+func hostName() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
 // ailterAnswers reports whether an ailter status endpoint is already
 // listening on addr (a loopback host:port).
 func ailterAnswers(addr string) bool {
