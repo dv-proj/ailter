@@ -47,7 +47,7 @@ func TestCheckConfig(t *testing.T) {
 		t.Errorf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 	// the config path from the environment, and an invalid flag in serve
-	if code, _, _ := runCLI(t, "", map[string]string{"AILTER_CONFIG": writeCfg(t, `{"x":{"bogus":1}}`)}, cmdCheckConfig); code != 2 {
+	if code, _, _ := runCLI(t, "", map[string]string{envConfig: writeCfg(t, `{"x":{"bogus":1}}`)}, cmdCheckConfig); code != 2 {
 		t.Errorf("env config: %d", code)
 	}
 	if code, _, _ := runCLI(t, "", nil, "-mode", bogusName); code != 2 {

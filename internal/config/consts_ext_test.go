@@ -5,6 +5,8 @@ import "github.com/dv-proj/ailter/internal/config"
 // Literals repeated across the external tests of this package.
 const (
 	bogusKey        = "bogus"
+	quotedA         = `"a"`
+	quotedB         = `"b"`
 	keyListen       = "listen"
 	keyUpstream     = "upstream"
 	keyMode         = "mode"

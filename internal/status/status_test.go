@@ -2,6 +2,7 @@ package status_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ func TestHealth(t *testing.T) {
 	srv := newServer(t, nil)
 	resp, body := do(t, http.MethodGet, srv.URL+wire.HealthPath)
 	if resp.StatusCode != http.StatusOK || body != wire.HealthBody {
-		t.Errorf("%d %s", resp.StatusCode, body)
+		t.Errorf(fmtCodeBody, resp.StatusCode, body)
 	}
 }
 
@@ -72,7 +73,7 @@ func TestStatusShape(t *testing.T) {
 	}
 	var cfgs []map[string]any
 	_ = json.Unmarshal(raw["configs"], &cfgs)
-	if got.Version != versionTest || got.PID != os.Getpid() || got.Started != "2026-01-02T03:04:05Z" || got.UptimeS != 90 || len(cfgs) != 2 {
+	if got.Version != versionTest || got.PID != os.Getpid() || got.Started != startedRFC || got.UptimeS != 90 || len(cfgs) != 2 {
 		t.Errorf("%+v\n%s", got, body)
 	}
 	c := cfgs[1]
@@ -100,7 +101,7 @@ func TestNotFoundAndMethods(t *testing.T) {
 		}
 	}
 	for _, p := range []string{wire.HealthPath, wire.StatusPath} {
-		for _, m := range []string{http.MethodPost, "PUT", "DELETE", "HEAD", "PATCH"} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodHead, http.MethodPatch} {
 			resp, _ := do(t, m, srv.URL+p)
 			if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get(hdrAllow) != http.MethodGet || resp.Header.Get(hdrCacheControl) != noStore {
 				t.Errorf("%s %s: %d %v", m, p, resp.StatusCode, resp.Header)
@@ -110,5 +111,41 @@ func TestNotFoundAndMethods(t *testing.T) {
 	resp, body := do(t, http.MethodGet, srv.URL+"/nope")
 	if resp.Header.Get(hdrContentType) != "application/json" || !strings.Contains(body, "not found") {
 		t.Errorf("404 body: %s %v", body, resp.Header)
+	}
+}
+
+func TestConfigStateInStatus(t *testing.T) {
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	get := func(o status.Options) wire.Status {
+		srv := httptest.NewServer(status.New(o))
+		defer srv.Close()
+		_, body := do(t, http.MethodGet, srv.URL+wire.StatusPath)
+		var st wire.Status
+		if err := json.Unmarshal([]byte(body), &st); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(body, "last_error") != (st.LastError != "") {
+			t.Errorf("last_error must be omitted when empty: %s", body)
+		}
+		return st
+	}
+	if st := get(status.Options{Started: started, Host: "box"}); st.Host != "box" {
+		t.Errorf("host: %+v", st)
+	}
+	if st := get(status.Options{Started: started}); st.Host != "" || st.ConfigLoadedAt != startedRFC || st.LastError != "" {
+		t.Errorf("nil Config: %+v", st)
+	}
+	cs := status.NewConfigState(started)
+	o := status.Options{Started: started, Config: cs}
+	if st := get(o); st.ConfigLoadedAt != startedRFC || st.LastError != "" {
+		t.Errorf("start value: %+v", st)
+	}
+	cs.Failed(errors.New("bad mode"))
+	if st := get(o); st.ConfigLoadedAt != startedRFC || st.LastError != "bad mode" {
+		t.Errorf("failure: %+v", st)
+	}
+	cs.Loaded(started.Add(time.Hour))
+	if st := get(o); st.ConfigLoadedAt != "2026-01-02T04:04:05Z" || st.LastError != "" {
+		t.Errorf("success: %+v", st)
 	}
 }

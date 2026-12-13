@@ -85,11 +85,45 @@ func TestLoadAllCommentErrors(t *testing.T) {
 	if err := load("{\"a\": {} /* never closed\n}"); err == nil || !strings.Contains(err.Error(), "unterminated") {
 		t.Errorf("unterminated comment: %v", err)
 	}
-	if err := load("{\"a\": {\"listen\": \"127.0.0.1:9203\",}}"); err == nil {
-		t.Error("a trailing comma was accepted")
+	// a trailing comma is allowed, also with comments before the bracket
+	for _, ok := range []string{
+		"{\"a\": {\"listen\": \"127.0.0.1:9203\",}}",
+		"{\"a\": {\"listen\": \"127.0.0.1:9203\", // last\n /* x */ },\n}",
+		"{\"a\": {\"listen\": \"127.0.0.1:9203\", \"allow\": [\"x\", // y\n],},}",
+	} {
+		if err := load(ok); err != nil {
+			t.Errorf("trailing comma rejected: %v\n%s", err, ok)
+		}
+	}
+	// a comma inside a string is not touched; a bare comma is still an error
+	if err := load("{\"a\": {\"allow\": [\"x,}\", \"y,]\"]}}"); err != nil {
+		t.Errorf("comma in a string: %v", err)
+	}
+	if err := load("{\"a\": {\"listen\": \"127.0.0.1:9203\",,}}"); err == nil {
+		t.Error("a double comma was accepted")
 	}
 	// a comment alone does not make a config
 	if err := load("// nothing here\n{}"); err == nil {
 		t.Error("an empty config was accepted")
+	}
+}
+
+func TestSyntaxErrorPosition(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct{ name, text, want string }{
+		{"missing colon", "{\n  \"a\": {\n    \"listen\": 5,\n    \"upstream\" \"x\"\n  }\n}\n", "line 4, column 16"},
+		{"after a comment", "{\n  // note \"q\n  \"a\" {}\n}\n", "line 3, column 7"},
+		{"non-ASCII before", "{\n  // комментарий\n  \"a\": {\"listen\" 5}\n}\n", "line 3, column 18"},
+		{"double comma", "{\"a\": {\"listen\": \"127.0.0.1:9203\",,}}", "line 1, column 36"},
+	}
+	for _, c := range cases {
+		p := filepath.Join(dir, cfgJSONName)
+		if err := os.WriteFile(p, []byte(c.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q in %v", c.name, c.want, err)
+		}
 	}
 }

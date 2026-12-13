@@ -95,9 +95,10 @@ func StarterPorts(statusPort int) []int {
 // StarterJSON is the content of a new config file (JSON with comments): the
 // settings shared by every config in "_default" (log path when logPath is set,
 // the status port when statusPort > 0, mode, and commented-out examples of
-// allow, exclude, modules, custom and other fields) and one named config per
+// allow, exclude, custom and other fields, and a live empty "modules" object
+// with one commented line per entity) and one named config per
 // StarterProviders entry. To switch an example on, remove the "// " in front
-// of its lines.
+// of its lines; the "modules" braces are already on.
 func StarterJSON(logPath string, statusPort int) []byte {
 	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
 	var b strings.Builder
@@ -118,7 +119,12 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	b.WriteString("    \"mode\": \"enforce\"\n  }")
 	for i, p := range StarterPorts(statusPort) {
 		a := StarterProviders[i]
-		b.WriteString(",\n")
+		if i == 0 {
+			b.WriteString(", // _default")
+		} else {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
 		if a.Clients != "" {
 			fmt.Fprintf(&b, "  // Clients: %s\n", a.Clients)
 		}
@@ -132,20 +138,21 @@ func StarterJSON(logPath string, statusPort int) []byte {
 // with a quote, a bracket or two spaces after "// " (a test switches them all
 // on and loads the result).
 const starterHeader = `{
-  // ailter config. Comments (// and /* */) are allowed, trailing commas are not.
+  // AIlter config. Comments (// and /* */) are allowed, trailing commas are allowed.
   // Every top-level key except "_default" is a named config: one proxy with its own port
   // and upstream. "_default" holds the values shared by all of them.
   // Full reference: docs/MANUAL.md (Configuration). Changes need a restart.
 `
 
-const starterExamples = `    // Switch an example on by removing the "// " in front of its lines.
+const starterExamples = `    // Switch an example on by removing the "// " in front of its lines
+    // (the "modules" braces are already on; uncomment only the entity lines).
     // Texts that are never redacted: an exact text, or "re:" plus a regular expression.
     // "allow": ["support@mycompany.com", "re:^\\+7 ?800"],
 {EXCLUDE}{MODULES}    // Your own words and patterns.
     // "custom": [
     //   {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
     //   {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
-    // ],
+    // ], // custom
     // A JSONL file that lists what was redacted (it does not contain the values).
     // "audit": {"path": {AUDIT}, "detail": true},
     // Largest request body that is scanned, in MiB.
@@ -173,9 +180,9 @@ func starterModules() string {
 	var b strings.Builder
 	b.WriteString("    // Per entity: \"off\", \"redact\", \"block\", or an object with params. Below is every entity\n")
 	b.WriteString("    // with its default action and params; to turn one off use the short form, e.g. \"ip\": \"off\".\n")
-	b.WriteString("    // \"modules\": {\n")
+	b.WriteString("    \"modules\": {\n")
 	cat := modules.Catalogue()
-	for i, s := range cat {
+	for _, s := range cat {
 		fmt.Fprintf(&b, "    //   // %s\n", s.Doc)
 		fmt.Fprintf(&b, "    //   %q: {\"action\": %q", s.Name, string(s.Action))
 		params := s.Params
@@ -187,12 +194,8 @@ func starterModules() string {
 				fmt.Fprintf(&b, ", \"params\": %s", j)
 			}
 		}
-		b.WriteString("}")
-		if i < len(cat)-1 {
-			b.WriteString(",")
-		}
-		b.WriteString("\n")
+		b.WriteString("},\n")
 	}
-	b.WriteString("    // },\n")
+	b.WriteString("    }, // modules\n")
 	return b.String()
 }

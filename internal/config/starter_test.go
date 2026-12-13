@@ -177,3 +177,45 @@ func loadStarter(t *testing.T, logPath string, status int) ([]*config.Config, er
 	}
 	return config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
 }
+
+func loadStarterText(t *testing.T, text []byte) (*config.Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), cfgFileName)
+	if err := os.WriteFile(p, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all, err := config.LoadAll(config.Overrides{Config: p}, func(string) string { return "" })
+	if err != nil {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+// The starter loads as is (defaults), and every entity line works switched on
+// alone: the "modules" wrapper is already live.
+func TestStarterUncommentOneEntity(t *testing.T) {
+	text := config.StarterJSON(logPathL, 8786)
+	c, err := loadStarterText(t, text)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if len(c.Modules) != 0 {
+		t.Errorf("the starter as is changed modules: %v", c.Modules)
+	}
+	for _, sp := range modules.Catalogue() {
+		re := regexp.MustCompile(`(?m)^(\s*)// (\s+"` + regexp.QuoteMeta(string(sp.Name)) + `": .*)$`)
+		if !re.Match(text) {
+			t.Errorf("no commented line for %q", sp.Name)
+			continue
+		}
+		one := re.ReplaceAll(text, []byte("$1$2"))
+		c, err := loadStarterText(t, one)
+		if err != nil {
+			t.Errorf("%s alone: %v", sp.Name, err)
+			continue
+		}
+		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != 1 {
+			t.Errorf("%s alone: modules %v", sp.Name, c.Modules)
+		}
+	}
+}

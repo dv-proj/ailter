@@ -32,7 +32,7 @@ func TestFetchOK(t *testing.T) {
 	if st.Version != "1.2.3" || st.PID != 42 || st.UptimeS != 7500 || len(st.Configs) != 1 {
 		t.Fatalf("bad status: %+v", st)
 	}
-	if got := st.Configs[0]; got.Name != "zai" || !got.DryRun() || got.Redacted != 3 || got.Blocked != 1 {
+	if got := st.Configs[0]; got.Name != nameZai || !got.DryRun() || got.Redacted != 3 || got.Blocked != 1 {
 		t.Fatalf("bad config: %+v", got)
 	}
 }

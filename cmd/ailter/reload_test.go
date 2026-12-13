@@ -88,7 +88,7 @@ func (r *reloadRig) write(doc string) {
 // what the upstream received.
 func (r *reloadRig) send() string {
 	r.t.Helper()
-	resp, err := http.Post(httpScheme+r.proxyAddr.String()+"/v1/x", "text/plain", strings.NewReader(mailRaw))
+	resp, err := http.Post(httpScheme+r.proxyAddr.String()+"/v1/x", mimeTextPlain, strings.NewReader(mailRaw))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestRunReloadQuietWhenNothingToRestart(t *testing.T) {
 	defer srv.Close()
 	code, out, _ := runCLI(t, "", nil, cmdReload, flagStatus, strings.TrimPrefix(srv.URL, httpScheme))
 	if code != exitOK || out != "reloaded: a\n" {
-		t.Errorf("%d %q", code, out)
+		t.Errorf(fmtCodeQ, code, out)
 	}
 }
 
@@ -250,7 +250,7 @@ func TestRunReloadRefused(t *testing.T) {
 	defer srv.Close()
 	code, out, errs := runCLI(t, "", nil, cmdReload, flagStatus, srv.URL)
 	if code != exitConfig || out != "" || !strings.Contains(errs, `mode: "nope"`) || !strings.Contains(errs, "stays") {
-		t.Errorf("%d %q %q", code, out, errs)
+		t.Errorf(fmtCodeOutErr, code, out, errs)
 	}
 }
 
@@ -258,7 +258,7 @@ func TestRunReloadNoAnswer(t *testing.T) {
 	addr := freeAddr(t)
 	code, _, errs := runCLI(t, "", nil, cmdReload, flagStatus, addr)
 	if code != exitRuntime || !strings.Contains(errs, "no answer") {
-		t.Errorf("%d %q", code, errs)
+		t.Errorf(fmtCodeQ, code, errs)
 	}
 }
 
@@ -283,9 +283,93 @@ func TestRunReloadStatusPortOff(t *testing.T) {
 	cfg := writeCfg(t, cfgEmptyA)
 	code, out, errs := runCLI(t, "", nil, cmdReload, flagConfig, cfg)
 	if code != exitConfig || out != "" || !strings.Contains(errs, "status port is off") || !strings.Contains(errs, flagStatus) {
-		t.Errorf("%d %q %q", code, out, errs)
+		t.Errorf(fmtCodeOutErr, code, out, errs)
 	}
 	if code, _, errs := runCLI(t, "", nil, cmdReload, flagConfig, writeCfg(t, `{`)); code != exitConfig || errs == "" {
 		t.Errorf("invalid config: %d %q", code, errs)
+	}
+}
+
+func asShutdownError(err error, target **tray.ShutdownError) bool { return errors.As(err, target) }
+
+func TestReloadTracksLoadTimeAndError(t *testing.T) {
+	r := newReloadRig(t, oneConfig(""))
+	ctx := context.Background()
+	st, err := r.client.Fetch(ctx)
+	if err != nil || st.ConfigLoadedAt != st.Started || st.LastError != "" {
+		t.Fatalf("start value: %+v %v", st, err)
+	}
+	r.write(`{`)
+	if _, err := r.client.Reload(ctx); err == nil {
+		t.Fatal("a broken file must be refused")
+	}
+	bad, _ := r.client.Fetch(ctx)
+	if bad.LastError == "" || bad.ConfigLoadedAt != st.ConfigLoadedAt {
+		t.Errorf("failure keeps the time and sets the error: %+v", bad)
+	}
+	r.write(oneConfig("")(r.up, r.statusAddr))
+	if _, err := r.client.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ok, _ := r.client.Fetch(ctx)
+	if ok.LastError != "" {
+		t.Errorf("success clears the error: %+v", ok)
+	}
+	if _, err := time.Parse(time.RFC3339, ok.ConfigLoadedAt); err != nil {
+		t.Errorf("config_loaded_at: %v", err)
+	}
+}
+
+func TestStatusPrintsConfigState(t *testing.T) {
+	var out bytes.Buffer
+	printConfigState(&out, &wire.Status{ConfigLoadedAt: time.Now().UTC().Format(time.RFC3339), LastError: "bad mode"})
+	if s := out.String(); !strings.Contains(s, "Config loaded ") || !strings.Contains(s, "Last error: bad mode") {
+		t.Errorf("%q", s)
+	}
+	out.Reset()
+	printConfigState(&out, &wire.Status{ConfigLoadedAt: time.Now().UTC().Format(time.RFC3339)})
+	if strings.Contains(out.String(), "Last error") {
+		t.Errorf("%q", out.String())
+	}
+}
+
+// network.* is applied by a reload: a bind to a missing interface cuts the
+// upstream off (502), removing it restores the traffic, nothing needs a restart.
+func TestReloadAppliesNetworkBind(t *testing.T) {
+	r := newReloadRig(t, oneConfig(""))
+	post := func() int {
+		resp, err := http.Post(httpScheme+r.proxyAddr.String()+"/v1/x", mimeTextPlain, strings.NewReader(mailRaw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	reload := func(extra string) {
+		t.Helper()
+		r.write(oneConfig(extra)(r.up, r.statusAddr))
+		res, err := r.client.Reload(context.Background())
+		if err != nil || len(res.RestartNeeded) != 0 || len(res.Applied) != 1 {
+			t.Fatalf(fmtPlusV+" %v", res, err)
+		}
+	}
+	if code := post(); code != http.StatusOK {
+		t.Fatalf("before: %d", code)
+	}
+	reload(`,"network":{"bind":"ailter-no-such-if0"}`)
+	r.mu.Lock()
+	n := len(r.upstream)
+	r.mu.Unlock()
+	if code := post(); code != http.StatusBadGateway {
+		t.Errorf("bound to a missing interface: %d, want 502", code)
+	}
+	r.mu.Lock()
+	if len(r.upstream) != n {
+		t.Errorf("the upstream got a request through a missing interface")
+	}
+	r.mu.Unlock()
+	reload("")
+	if code := post(); code != http.StatusOK {
+		t.Errorf("after removing bind: %d", code)
 	}
 }

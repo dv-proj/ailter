@@ -3,6 +3,8 @@ package tray_test
 // Literals repeated across the tests of this package.
 const (
 	fmtPlusV      = "%+v"
+	ver10         = "1.0"
+	nameZai       = "zai"
 	fmtFlagPlusV  = "flag: %+v"
 	fmtTooltip    = "tooltip %q"
 	msgWantError  = "want error"
@@ -17,4 +19,6 @@ const (
 	valOff        = "off"
 	cmdServe      = "serve"
 	cfgEnvPath    = "/e.json"
+	fmtGotWant    = "%s: %q, want %q"
+	ellipsis      = "..."
 )

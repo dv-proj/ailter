@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs ailter from a GitHub release (Linux and macOS, no Go needed).
+# Installs AIlter from a GitHub release (Linux and macOS, no Go needed).
 #   curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.sh | sh
 # Env:
 #   AILTER_VERSION      X.Y.Z or vX.Y.Z (default: the latest published release)
@@ -174,7 +174,7 @@ setup_systemd() {
   mkdir -p "$(dirname "$UNIT")" || return 1
   {
     echo "[Unit]"
-    echo "Description=ailter filtering proxy"
+    echo "Description=AIlter filtering proxy"
     echo "After=network-online.target"
     echo
     echo "[Service]"
@@ -214,7 +214,10 @@ setup_launchd() {
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
   <string>$log</string>
   <key>StandardErrorPath</key>
@@ -237,7 +240,7 @@ restart_service() {
   else
     [ -e "$UNIT" ] || return 1
     command -v systemctl >/dev/null 2>&1 || return 0
-    systemctl --user restart ailter || { warn "cannot restart the ailter service"; return 0; }
+    systemctl --user restart ailter || { warn "cannot restart the AIlter service"; return 0; }
   fi
   echo "Restarted the background service"
 }
@@ -248,13 +251,13 @@ want_autostart() {
     0) return 1 ;;
   esac
   if ( : </dev/tty ) 2>/dev/null; then
-    printf 'Run ailter in the background at login (systemd user service / launchd agent)? [y/N] ' >/dev/tty
+    printf 'Run AIlter in the background at login (systemd user service / launchd agent)? [y/N] ' >/dev/tty
     ans=
     read -r ans </dev/tty || ans=
     case $ans in y | Y | yes | YES | Yes) return 0 ;; esac
     return 1
   fi
-  echo "Note: to run ailter in the background at login, rerun with AILTER_AUTOSTART=1 (see docs/MANUAL.md, Run in the background)"
+  echo "Note: to run AIlter in the background at login, rerun with AILTER_AUTOSTART=1 (see docs/MANUAL.md, Run in the background)"
   return 1
 }
 
@@ -281,8 +284,8 @@ setup_tray() {
   {
     echo "[Desktop Entry]"
     echo "Type=Application"
-    echo "Name=ailter tray"
-    echo "Comment=Status of the ailter filtering proxy"
+    echo "Name=AIlter tray"
+    echo "Comment=Status of the AIlter filtering proxy"
     printf '%s\n' "Exec=$exec_line" # not echo: dash would interpret the backslashes
     echo "Terminal=false"
     echo "X-GNOME-Autostart-enabled=true"
@@ -370,13 +373,13 @@ want_tray() {
   esac
   tray_session || return 1 # headless or WSL: no question, no hint
   if ( : </dev/tty ) 2>/dev/null; then
-    printf 'Show the ailter icon in the system tray (starts at login)? [y/N] ' >/dev/tty
+    printf 'Show the AIlter icon in the system tray (starts at login)? [y/N] ' >/dev/tty
     ans=
     read -r ans </dev/tty || ans=
     case $ans in y | Y | yes | YES | Yes) return 0 ;; esac
     return 1
   fi
-  echo "Note: to show the ailter icon in the system tray, rerun with AILTER_TRAY=1"
+  echo "Note: to show the AIlter icon in the system tray, rerun with AILTER_TRAY=1"
   return 1
 }
 
@@ -414,3 +417,11 @@ if [ -n "$tray_mode" ]; then
   [ "$tray_mode" = new ] && tray_config
   setup_tray || warn "tray setup failed (the binary is installed)"
 fi
+
+# A plain install (no service, no tray) also leaves the starter config, so `ailter -name anthropic` works at once.
+# An existing config is kept; the replace question is only asked together with a service or the tray icon,
+# and AILTER_REPLACE_CONFIG=1 replaces it here as well.
+if [ -z "$do_service$tray_mode" ] && [ "${AILTER_REPLACE_CONFIG:-}" = 1 ]; then
+  decide_replace
+fi
+ensure_config || warn "cannot create $CONFIG; run: ailter init"

@@ -1,0 +1,125 @@
+# FAQ
+
+Questions that came up while setting AIlter up with AI agents. The proxy filters only the traffic that a client sends to it, so it is meant for console clients that let you change the API base URL (Claude Code CLI, Codex CLI, Aider and similar). Everything below was checked with the Claude Code console client (`claude`) on Windows against the `anthropic` config of the starter config; other clients and providers were not tried on live accounts.
+
+The Russian translation is [FAQ.ru.md](FAQ.ru.md). The full guide is the [manual](MANUAL.md).
+
+- [Which clients work through AIlter?](#which-clients-work-through-ailter)
+- [How do I check Claude Code on Windows?](#how-do-i-check-claude-code-on-windows)
+- [PowerShell prints the path to claude.exe and runs nothing](#powershell-prints-the-path-to-claudeexe-and-runs-nothing)
+- [Does the Claude desktop app use the proxy?](#does-the-claude-desktop-app-use-the-proxy)
+- [PowerShell says "claude" is not recognized](#powershell-says-claude-is-not-recognized)
+- [Can Claude Code work with providers other than Anthropic?](#can-claude-code-work-with-providers-other-than-anthropic)
+- [Why does the log say dry_run?](#why-does-the-log-say-dry_run)
+- [Why is "blocked" empty in the log?](#why-is-blocked-empty-in-the-log)
+- [Why are there so many findings in Claude Code requests?](#why-are-there-so-many-findings-in-claude-code-requests)
+
+## Which clients work through AIlter?
+
+Clients that run on your machine and send API requests to an address you can change: usually console clients and scripts. Point the client at the local port of a config instead of the provider host; the API key stays in the client. Clients that talk to their vendor's cloud (chat apps, IDE assistants with a vendor backend, cloud agent sessions) bypass the proxy. Ports and paths per provider are in [Connect agents](MANUAL.md#connect-agents).
+
+## How do I check Claude Code on Windows?
+
+1. Start the proxy with the Anthropic config (port 8788 in the starter config). For the first run use `dry_run`: the body is forwarded unchanged and the log shows what would be redacted.
+
+   ```powershell
+   $env:AILTER_MODE = "dry_run"; ailter -name anthropic
+   ```
+
+   If AIlter already runs at logon (`ailter install`), check it with `ailter status` instead.
+
+2. Check that the port answers. The reply must be `{"status":"ok"}`.
+
+   ```powershell
+   curl.exe http://127.0.0.1:8788/_ailter/health
+   ```
+
+3. In a second PowerShell window run Claude Code through the proxy:
+
+   ```powershell
+   $env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"; claude
+   ```
+
+4. Send a message. The AIlter window (or `%LOCALAPPDATA%\ailter\ailter.log` for the logon task) shows a `msg=request` line per request. A message with a fake value such as `test@example.com` adds a finding.
+
+5. When the findings look right, restart AIlter without `dry_run` (see [Why does the log say dry_run?](#why-does-the-log-say-dry_run)).
+
+To keep the base URL for new windows, save it for the user:
+
+```powershell
+setx ANTHROPIC_BASE_URL http://127.0.0.1:8788
+```
+
+## PowerShell prints the path to claude.exe and runs nothing
+
+A quoted path is a string for PowerShell, so it is printed, not run. Use the call operator: `& "C:\path\to\claude.exe"`. A `claude.exe` under `C:\Program Files\WindowsApps\Claude_...` is the Claude desktop app from the Microsoft Store, not the Claude Code console client; see the next two questions.
+
+## Does the Claude desktop app use the proxy?
+
+The chat part does not: it talks to claude.ai directly and ignores `ANTHROPIC_BASE_URL`. Cloud Code sessions run on Anthropic servers and do not see your proxy either. Local sessions of the Code tab run Claude Code and read `env` from `%USERPROFILE%\.claude\settings.json`:
+
+```json
+{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8788"}}
+```
+
+Whether the desktop app passes this value on, and whether it is used with a claude.ai subscription login, was not verified. Restart the app fully and look for requests in the AIlter log; if there are none but answers arrive, the traffic goes past the proxy. A Code session that runs in WSL reads `~/.claude/settings.json` inside WSL, and `127.0.0.1` there reaches a Windows AIlter only with mirrored WSL networking. Use the console client to be sure.
+
+## PowerShell says "claude" is not recognized
+
+The Claude Code console client is not installed, or its folder is not in PATH. Check for the file:
+
+```powershell
+Test-Path "$env:USERPROFILE\.local\bin\claude.exe"
+```
+
+If it is `False`, install the client (if script execution is blocked, run `Set-ExecutionPolicy -Scope Process Bypass` first):
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+If the file exists but the command is still not found, add the folder to the user PATH and open a new window:
+
+```powershell
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path","User") + ";$env:USERPROFILE\.local\bin", "User")
+```
+
+## Can Claude Code work with providers other than Anthropic?
+
+Yes, with providers that offer an Anthropic-compatible API: DeepSeek, Z.ai (GLM), Alibaba (Qwen), Moonshot (Kimi), MiniMax and others. Claude Code takes the base URL from `ANTHROPIC_BASE_URL` and the provider key from `ANTHROPIC_AUTH_TOKEN`; the model is chosen with `ANTHROPIC_MODEL` or as the provider's documentation says. Through AIlter, the base URL is the local port of that provider plus its Anthropic path, for example Z.ai:
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8791/api/anthropic"; claude
+```
+
+The ports and paths of every provider are in [Connect agents](MANUAL.md#connect-agents). Providers with only an OpenAI-style API (OpenAI, Mistral, xAI) cannot be used by Claude Code directly. Only the Anthropic config was checked on a live account.
+
+## Why does the log say dry_run?
+
+The default mode is `enforce`. `mode=dry_run` in the `ailter started` line comes from the `AILTER_MODE` variable, the `-mode` flag or `"mode"` in the config. `$env:AILTER_MODE = "dry_run"` stays set until the PowerShell window is closed, so every later `ailter` in that window runs in `dry_run`. See where the value comes from:
+
+```powershell
+ailter serve -name anthropic -explain
+```
+
+Then remove the source: `Remove-Item Env:AILTER_MODE` for the current window, `[Environment]::SetEnvironmentVariable("AILTER_MODE", $null, "User")` for a saved variable, or the `"mode"` line in `%APPDATA%\ailter\config.jsonc`. After a restart the log shows `mode=enforce` and no `dry_run: requests are forwarded UNFILTERED` warning.
+
+## Why is "blocked" empty in the log?
+
+`blocked` lists the entities with the `block` action that matched. In the starter config every entity is `redact` (the `ailter started` line shows `token=redact/90`, `email=redact/80` and so on): the found values are replaced and the request goes on, so the line has `outcome=forwarded`, the counts in `findings` and `blocked=[]`. To reject a request instead, set the action of the module in the config and run `ailter reload`:
+
+```jsonc
+"anthropic": {
+  "modules": {"token": "block"}
+}
+```
+
+A blocked request gets 403 `ailter_blocked` and the log shows `outcome=blocked blocked=[token]`. With agents use `block` with care: Claude Code sends its whole context with every request, so a value in it blocks every request and the agent stops working. Agents usually keep `redact` and use `block` only for values that must never appear, such as `private_key`.
+
+## Why are there so many findings in Claude Code requests?
+
+Each request carries the system prompt and the context: CLAUDE.md, git status, the contents of files read so far. Emails from git, phone-like or INN-like numbers in code and tokens in configs are all found. Before switching to `enforce`, look at the values (local output only) and keep the needed ones with `allow` or `exclude`:
+
+```powershell
+ailter scan -show notes.md
+```

@@ -36,7 +36,7 @@ The starter config is generated: its provider entries come from `starter_provide
 
 ## 3. Documentation
 
-- English is the source: `README.md`, `docs/MANUAL.md`. `README.ru.md` and `docs/MANUAL.ru.md` mirror them. Change both in the same commit: same headings order, tables, code blocks and identifiers; when a heading is renamed, fix the anchors in both READMEs.
+- English is the source: `README.md`, `docs/MANUAL.md`, `docs/FAQ.md`. `README.ru.md`, `docs/MANUAL.ru.md` and `docs/FAQ.ru.md` mirror them. Change both in the same commit: same headings order, tables, code blocks and identifiers; when a heading is renamed, fix the anchors in both READMEs.
 - `docs/SPEC.md` and this file are English only. The program output is not localized.
 - Every config example in the docs must load: check JSON examples with `ailter serve -check -config <file>`.
 

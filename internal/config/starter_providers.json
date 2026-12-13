@@ -5,7 +5,7 @@
     {"name": "anthropic", "upstream": "https://api.anthropic.com", "clients": "Claude Code, OpenCode, Cline", "paths": {"anthropic": "/"}},
     {"name": "gemini", "upstream": "https://generativelanguage.googleapis.com", "clients": "Gemini CLI (API key login), OpenCode, Continue", "paths": {"native": "/v1beta", "openai": "/v1beta/openai"}},
     {"name": "deepseek", "upstream": "https://api.deepseek.com", "clients": "OpenCode, Cline, Continue, Claude Code", "paths": {"openai": "/", "anthropic": "/anthropic"}},
-    {"name": "zai", "upstream": "https://api.z.ai", "clients": "OpenCode, Kilo Code, Claude Code", "paths": {"openai": "/api/paas/v4", "openai-coding-plan": "/api/coding/paas/v4", "anthropic": "/api/anthropic"}},
+    {"name": "zai", "upstream": "https://api.z.ai", "clients": "OpenCode, Kilo Code, Claude Code, ZCode", "paths": {"openai": "/api/paas/v4", "openai-coding-plan": "/api/coding/paas/v4", "anthropic": "/api/anthropic"}},
     {"name": "qwen", "upstream": "https://dashscope-intl.aliyuncs.com", "clients": "Qwen Code, OpenCode, Continue, Claude Code", "paths": {"openai": "/compatible-mode/v1", "anthropic": "/apps/anthropic"}},
     {"name": "moonshot", "upstream": "https://api.moonshot.ai", "clients": "OpenCode, Claude Code (Kimi models, Moonshot API)", "paths": {"openai": "/v1", "anthropic": "/anthropic"}},
     {"name": "kimi-code", "upstream": "https://api.kimi.ai", "clients": "Kimi Code CLI, OpenCode, Claude Code", "paths": {"openai": "/coding/v1", "anthropic": "/coding/"}},

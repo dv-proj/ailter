@@ -42,7 +42,7 @@ func parseObject(b []byte) (map[string]any, error) {
 	dec.UseNumber()
 	var m map[string]any
 	if err := dec.Decode(&m); err != nil {
-		return nil, err
+		return nil, locate(b, err)
 	}
 	if m == nil {
 		return nil, errors.New("must be a JSON object")
@@ -207,6 +207,9 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	if err := shareStatusListen(out); err != nil {
 		return nil, err
 	}
+	if _, err := shareProcessWide(out, KeyStatusShutdown, func(c *Config) *bool { return &c.StatusShutdown }); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -224,31 +227,42 @@ func override[T ~string](c *Config, getenv func(string) string, dst *T, s vocab.
 	}
 }
 
-// shareStatusListen makes status_listen process-wide: every config that sets
-// it must set the same value, and all configs end up with that value. The
-// shared value must not collide with the listen address of any config.
-func shareStatusListen(cfgs []*Config) error {
+// shareProcessWide makes a process-wide setting shared: every config that
+// sets it must set the same value, and all configs end up with that value. It
+// returns the config whose value is shared (the first that sets it, or the
+// first config when nobody does).
+func shareProcessWide[T comparable](cfgs []*Config, key string, field func(*Config) *T) (*Config, error) {
 	var first *Config
 	for _, c := range cfgs {
-		if c.source([]string{KeyStatusListen}).kind == originCode {
+		if c.source([]string{key}).kind == originCode {
 			continue
 		}
 		if first == nil {
 			first = c
 			continue
 		}
-		if c.StatusListen != first.StatusListen {
-			return fmt.Errorf("config: status_listen is process-wide: %q sets %q, %q sets %q", first.name, first.StatusListen, c.name, c.StatusListen)
+		if *field(c) != *field(first) {
+			return nil, fmt.Errorf("config: %s is process-wide: %q sets %#v, %q sets %#v", key, first.name, *field(first), c.name, *field(c))
 		}
 	}
 	if first == nil {
 		first = cfgs[0] // nobody set it: the default is shared as is
 	}
 	for _, c := range cfgs {
-		if c.StatusListen != first.StatusListen {
-			c.StatusListen = first.StatusListen
-			c.over[KeyStatusListen] = origin{kind: originConfig, detail: first.name} // shown as the source in -explain
+		if *field(c) != *field(first) {
+			*field(c) = *field(first)
+			c.over[key] = origin{kind: originConfig, detail: first.name} // shown as the source in -explain
 		}
+	}
+	return first, nil
+}
+
+// shareStatusListen makes status_listen process-wide (see shareProcessWide).
+// The shared value must not collide with the listen address of any config.
+func shareStatusListen(cfgs []*Config) error {
+	first, err := shareProcessWide(cfgs, KeyStatusListen, func(c *Config) *string { return &c.StatusListen })
+	if err != nil {
+		return err
 	}
 	if first.StatusListen == StatusOff {
 		return nil

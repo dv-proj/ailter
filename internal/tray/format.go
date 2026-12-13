@@ -3,8 +3,10 @@ package tray
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/dv-proj/ailter/internal/tray/icons"
 	"github.com/dv-proj/ailter/internal/vocab"
@@ -39,43 +41,69 @@ func SelectIcon(s State) icons.Kind {
 	return icons.Running
 }
 
+// stoppedText is the header and tooltip of a proxy that does not answer.
+const stoppedText = vocab.ProductName + ": stopped"
+
 // Texts shown when the config disables the status port.
 const (
-	OffHeader  = "ailter: status port is off (set status_listen in the config)"
-	OffTooltip = "ailter: status port is off"
+	OffHeader  = vocab.ProductName + ": status port is off (set status_listen in the config)"
+	OffTooltip = vocab.ProductName + ": status port is off"
 )
 
 // Menu is the dynamic part of the tray menu, ready to be shown.
 type Menu struct {
-	Header    string
-	Configs   []string
-	Tooltip   string
-	Icon      icons.Kind
-	ShowStart bool // the "Start proxy" item
+	Header  string
+	Configs []string
+	Tooltip string
+	Icon    icons.Kind
+	// Loaded is the "Config loaded ..." line; empty when the proxy gave no time.
+	Loaded string
+	// LastError is the "Last error: ..." line; empty when the last load worked.
+	LastError string
+	// ShowLaunch is the "Launch AIlter" item: the proxy does not answer and
+	// there is a way to start it.
+	ShowLaunch bool
+	// ShowStop is the "Stop AIlter" item: the proxy answers and its status
+	// says it accepts a stop request.
+	ShowStop bool
 	// ShowReload is the "Reload config" item: the status port is on and the
 	// proxy answers, so there is something to reload.
 	ShowReload bool
 }
 
-// BuildMenu turns a state into menu texts. canStart tells whether the ailter
-// binary is known, which is what the "Start proxy" item needs.
-func BuildMenu(s State, canStart bool) Menu {
+// Texts of the Launch and Stop menu items.
+const (
+	LaunchTitle   = "Launch " + vocab.ProductName
+	LaunchTooltip = "Start the background service or the program"
+	StopTitle     = "Stop " + vocab.ProductName
+	StopTooltip   = "Stop the running proxy"
+)
+
+// BuildMenu turns a state into menu texts. canLaunch tells whether a launch
+// plan exists (see LaunchPlan), which is what the "Launch" item needs.
+func BuildMenu(s State, canLaunch bool) Menu {
 	if s.Off {
 		return Menu{Header: OffHeader, Tooltip: OffTooltip, Icon: icons.Stopped}
 	}
-	m := Menu{Icon: SelectIcon(s), Tooltip: Tooltip(s), ShowStart: !s.Running && canStart}
+	m := Menu{Icon: SelectIcon(s), Tooltip: Tooltip(s), ShowLaunch: !s.Running && canLaunch}
 	if s.Note != "" {
 		m.Tooltip += ": " + s.Note
 	}
 	if !s.Running || s.Status == nil {
-		m.Header = "ailter: stopped"
+		m.Header = stoppedText
 		if s.Note != "" {
 			m.Header += " (" + s.Note + ")"
 		}
 		return m
 	}
 	m.ShowReload = true
+	m.ShowStop = s.Status.ShutdownAllowed
 	m.Header = Header(s.Status)
+	m.Loaded = LoadedLine(s.Status, time.Now())
+	if s.Status.LastError != "" {
+		m.LastError = lastErrorPrefix + oneLineN(s.Status.LastError, maxErrLineLen)
+		m.Tooltip += ". " + lastErrorPrefix + oneLine(s.Status.LastError)
+	}
 	if s.Note != "" {
 		m.Header += " (" + s.Note + ")"
 	}
@@ -92,9 +120,12 @@ func BuildMenu(s State, canStart bool) Menu {
 
 // Header is the first menu line of a running proxy.
 func Header(st *wire.Status) string {
-	name := string(vocab.Ailter)
+	name := vocab.ProductName
 	if st.Version != "" {
 		name += " " + st.Version
+	}
+	if st.Host != "" {
+		name += " on " + st.Host
 	}
 	return fmt.Sprintf("%s: running (up %s)", name, FormatDuration(st.UptimeS))
 }
@@ -135,14 +166,18 @@ func Tooltip(s State) string {
 		return OffTooltip
 	}
 	if !s.Running || s.Status == nil {
-		return "ailter: stopped"
+		return stoppedText
 	}
 	n := len(s.Status.Configs)
 	word := "upstreams"
 	if n == 1 {
 		word = "upstream"
 	}
-	t := fmt.Sprintf("ailter: %d %s, %d redacted", n, word, s.Status.TotalRedacted())
+	name := vocab.ProductName
+	if s.Status.Host != "" {
+		name += " on " + s.Status.Host
+	}
+	t := fmt.Sprintf("%s: %d %s, %d redacted", name, n, word, s.Status.TotalRedacted())
 	if s.Status.AnyDryRun() {
 		t += " (dry_run)"
 	}
@@ -176,23 +211,81 @@ func unitPair(a int64, au string, b int64, bu string) string {
 // maxNoteLen caps an error text in a note.
 const maxNoteLen = 120
 
+// maxErrLineLen caps the last error in its menu line; the tooltip has the
+// longer form.
+const maxErrLineLen = 100
+
+// lastErrorPrefix starts the menu line and the tooltip part of a refused reload.
+const lastErrorPrefix = "Last error: "
+
+// oneLine joins the words of msg with single spaces and caps its length.
+func oneLine(msg string) string { return oneLineN(msg, maxNoteLen) }
+
+func oneLineN(msg string, limit int) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	if r := []rune(msg); len(r) > limit {
+		msg = string(r[:limit-3]) + "..."
+	}
+	return msg
+}
+
+// LoadedLine is "Config loaded HH:MM:SS" in local time, with the date when it
+// is not today. "" when the status has no valid time (an older proxy).
+func LoadedLine(st *wire.Status, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, st.ConfigLoadedAt)
+	if err != nil {
+		return ""
+	}
+	t, now = t.Local(), now.Local()
+	layout := "15:04:05"
+	if t.YearDay() != now.YearDay() || t.Year() != now.Year() {
+		layout = "2006-01-02 15:04:05"
+	}
+	return "Config loaded " + t.Format(layout)
+}
+
+// noAnswer is the reason of a request the proxy did not answer.
+const noAnswer = "no answer from " + vocab.ProductName
+
 // ReloadNote is the text for the header and tooltip after a reload request:
 // "reloaded", "reloaded, restart needed: listen" or "reload failed: <reason>".
 func ReloadNote(res *wire.Reload, err error) string {
 	if err != nil {
-		msg := "no answer from ailter"
+		msg := noAnswer
 		var refused *ReloadError
 		if errors.As(err, &refused) {
 			msg = refused.Msg
 		}
-		msg = strings.Join(strings.Fields(msg), " ") // one line
-		if r := []rune(msg); len(r) > maxNoteLen {
-			msg = string(r[:maxNoteLen-3]) + "..."
-		}
-		return "reload failed: " + msg
+		return "reload failed: " + oneLine(msg)
 	}
 	if sum := res.RestartSummary(); sum != "" {
 		return "reloaded, restart needed: " + sum
 	}
 	return "reloaded"
+}
+
+// StopNote is the text after a stop request: "stop requested", "stop is
+// disabled in the config" (403) or "stop failed: <reason>".
+func StopNote(err error) string {
+	if err == nil {
+		return "stop requested"
+	}
+	msg := noAnswer
+	var refused *ShutdownError
+	if errors.As(err, &refused) {
+		if refused.Code == http.StatusForbidden {
+			return "stop is disabled in the config (status_shutdown)"
+		}
+		msg = refused.Msg
+	}
+	return "stop failed: " + oneLine(msg)
+}
+
+// LaunchNote is the text after a failed launch; "" when it worked (the icon
+// then changes by itself).
+func LaunchNote(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "launch failed: " + oneLine(err.Error())
 }

@@ -15,6 +15,10 @@ const (
 	Tray   Program = "ailter-tray" // the tray icon; also the name of its logon task
 )
 
+// ProductName is the official name of the product in user-visible text.
+// The program, task, path and command names stay lowercase (see Program).
+const ProductName = "AIlter"
+
 // Command is a subcommand of ailter.
 type Command string
 
@@ -28,6 +32,7 @@ const (
 	CmdUninstall   Command = "uninstall"
 	CmdStatus      Command = "status"
 	CmdReload      Command = "reload"
+	CmdStop        Command = "stop"
 	CmdVersion     Command = "version"
 	CmdHelp        Command = "help"
 )

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,7 +315,7 @@ func TestServeAllStatusEndpoint(t *testing.T) {
 	if b.Requests != 1 || b.Redacted != 0 || b.LastRequest == "" { // dry_run replaces nothing
 		t.Errorf("b: %+v", b)
 	}
-	resp, err := http.Post(httpScheme+statusAddr+wire.StatusPath, "text/plain", strings.NewReader("x"))
+	resp, err := http.Post(httpScheme+statusAddr+wire.StatusPath, mimeTextPlain, strings.NewReader("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,4 +418,35 @@ func TestAilterAnswers(t *testing.T) {
 	if ailterAnswers(freeAddr(t)) || ailterAnswers(addrEphemeral) || ailterAnswers("bad") {
 		t.Error("nothing listens")
 	}
+}
+
+// network.bind must reach the outbound transport: with an interface that does
+// not exist the request fails with 502 and never reaches the upstream.
+func TestServeAllBindIsApplied(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+	body := fmt.Sprintf(`{"a":{"listen":"127.0.0.1:0","status_listen":"off","upstream":%q,"network":{"bind":"ailter-no-such-if0"}}}`, up.URL)
+	cfgFile := filepath.Join(dir, cfgJSONName)
+	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errb bytes.Buffer
+	addrs, stop := startServe(t, cfgs, &errb)
+	resp, err := http.Post(httpScheme+addrs[0].String()+"/v1/x", wire.MimeJSON, strings.NewReader(`{"a":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || hits.Load() != 0 {
+		t.Errorf("status %d, upstream hits %d: bind was ignored", resp.StatusCode, hits.Load())
+	}
+	stop()
 }

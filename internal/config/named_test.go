@@ -74,7 +74,7 @@ func TestNamedConfigs(t *testing.T) {
 
 func TestNamedConfigErrors(t *testing.T) {
 	for _, c := range []struct{ doc, want string }{
-		{`{"a":{"bogus":1}}`, `"a"`},
+		{`{"a":{"bogus":1}}`, quotedA},
 		{`{"a":{"listen":"127.0.0.1:1"},"b":{"listen":"127.0.0.1:1"}}`, "same address"},
 		{`{"a":5}`, "must be an object"},
 		{`{"_default":{}}`, "no configs"},

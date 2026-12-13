@@ -16,7 +16,7 @@ func TestOpenArgs(t *testing.T) {
 	} {
 		name, args := tray.OpenArgs(goos, winLogPath)
 		if got := append([]string{name}, args...); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: %q, want %q", goos, got, want)
+			t.Errorf(fmtGotWant, goos, got, want)
 		}
 	}
 }
@@ -27,18 +27,5 @@ func TestStartArgs(t *testing.T) {
 	}
 	if got := tray.StartArgs(""); !reflect.DeepEqual(got, []string{cmdServe}) {
 		t.Fatalf("%q", got)
-	}
-}
-
-func TestStartCommand(t *testing.T) {
-	cmd := tray.StartCommand(ailterBin, cfgPath)
-	if cmd.Path != ailterBin || !reflect.DeepEqual(cmd.Args, []string{ailterBin, cmdServe, flagConfig, cfgPath}) {
-		t.Fatalf("%q %q", cmd.Path, cmd.Args)
-	}
-	if cmd.SysProcAttr == nil {
-		t.Fatal("not detached")
-	}
-	if cmd.Stdin != nil || cmd.Stdout != nil || cmd.Stderr != nil {
-		t.Fatal("stdio must not be inherited")
 	}
 }

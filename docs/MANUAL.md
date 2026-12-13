@@ -4,7 +4,7 @@
 Local filtering proxy for AI coding agents and any other Anthropic- or OpenAI-compatible client (Claude Code, Codex CLI, Aider, OpenCode, Cline, your own scripts). It redacts personal data and secrets from request bodies before they leave the machine and restores the originals in responses.
 
 ```
-client ──► ailter (127.0.0.1:8787) ──► upstream API
+client ──► AIlter (127.0.0.1:8787) ──► upstream API
 ```
 
 The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). This manual is the full user guide; the spec has the full detail.
@@ -32,6 +32,9 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). T
     - [Go (any OS)](#go-any-os-1)
     - [Dry run first](#dry-run-first)
   - [Connect agents](#connect-agents)
+    - [Claude Code with a Claude subscription](#claude-code-with-a-claude-subscription)
+    - [Claude Code with Z.ai GLM](#claude-code-with-zai-glm)
+    - [ZCode with Z.ai GLM](#zcode-with-zai-glm)
   - [Run in the background](#run-in-the-background)
     - [Windows](#windows-3)
     - [Linux (systemd)](#linux-systemd)
@@ -83,7 +86,7 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). T
 
 Releases are on the [GitHub releases](https://github.com/dv-proj/ailter/releases) page. Platforms: Linux, macOS and Windows, each for `amd64` and `arm64`. `SHA256SUMS.txt` in the release holds the checksums.
 
-Download `ailter_<version>_windows_<arch>_setup.exe` (`amd64` or `arm64`) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\ailter`, can add the folder to the user PATH and, optionally, start `ailter` at logon (the same as `ailter install -now`). Re-run a newer installer to update (it stops the logon task first, so tick "Start ailter at logon" again). Remove it in Settings → Apps → ailter; this also removes the task and the PATH entry.
+Download `ailter_<version>_windows_<arch>_setup.exe` (`amd64` or `arm64`) and run it. It installs per user (no administrator rights) into `%LOCALAPPDATA%\Programs\ailter`, can add the folder to the user PATH and, optionally, start `ailter` at logon (the same as `ailter install -now`). Re-run a newer installer to update (it stops the logon task first, so tick "Start AIlter at logon" again). Remove it in Settings → Apps → AIlter; this also removes the task and the PATH entry.
 
 #### PowerShell script
 
@@ -93,7 +96,7 @@ The same without an installer window: downloads the zip for your architecture, v
 irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | iex
 ```
 
-Environment: `AILTER_VERSION` (default: latest), `AILTER_INSTALL_DIR` (default `%LOCALAPPDATA%\ailter`), `AILTER_AUTOSTART` and `AILTER_BASE_URL` (release download base, default: the GitHub releases of the project), `AILTER_NO_PATH=1` to leave the user PATH untouched (also for `uninstall.ps1`). At the end the script asks "Run ailter in the background at logon?" (default: no); answering yes runs `ailter install -now`. `AILTER_AUTOSTART=1` answers yes without asking (for example `$env:AILTER_AUTOSTART = 1` before the command), `AILTER_AUTOSTART=0` never asks. Without a console (no interactive session) it does not ask and prints a hint. Run it again to update: an existing logon task is removed for the update and registered again automatically.
+Environment: `AILTER_VERSION` (default: latest), `AILTER_INSTALL_DIR` (default `%LOCALAPPDATA%\ailter`), `AILTER_AUTOSTART` and `AILTER_BASE_URL` (release download base, default: the GitHub releases of the project), `AILTER_NO_PATH=1` to leave the user PATH untouched (also for `uninstall.ps1`). At the end the script asks "Run AIlter in the background at logon?" (default: no); answering yes runs `ailter install -now`. `AILTER_AUTOSTART=1` answers yes without asking (for example `$env:AILTER_AUTOSTART = 1` before the command), `AILTER_AUTOSTART=0` never asks. Without a console (no interactive session) it does not ask and prints a hint. Run it again to update: an existing logon task is removed for the update and registered again automatically.
 
 #### Zip archive
 
@@ -118,7 +121,7 @@ curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install
 
 Environment: `AILTER_VERSION` (for example `1.2.0`, default: latest), `AILTER_INSTALL_DIR` (default `~/.local/bin`), `AILTER_AUTOSTART`, `AILTER_BASE_URL` (release download base, default: the GitHub releases of the project). If the directory is not in `PATH`, the script says so.
 
-At the end the script asks "Run ailter in the background at login (systemd user service / launchd agent)? [y/N]" (default: no). The answer is read from the terminal, so it works with `curl | sh`. Yes creates the service described in "Run in the background": a missing `~/.config/ailter/config.jsonc` (the starter config with one entry per provider, see "Starter config"; log in `~/.local/state/ailter/ailter.log` on Linux, `~/Library/Logs/ailter.log` on macOS; an existing config is never changed), the systemd user unit or the launchd agent with the absolute path of the installed binary, and starts it. `AILTER_AUTOSTART=1` answers yes without asking, `AILTER_AUTOSTART=0` never asks. Without a terminal the script does not ask and prints a hint. If systemd is not available for your user, it prints a warning and the installation still succeeds. When the service already exists, running the script again only restarts it with the new binary.
+At the end the script asks "Run AIlter in the background at login (systemd user service / launchd agent)? [y/N]" (default: no). The answer is read from the terminal, so it works with `curl | sh`. Yes creates the service described in "Run in the background": a missing `~/.config/ailter/config.jsonc` (the starter config with one entry per provider, see "Starter config"; log in `~/.local/state/ailter/ailter.log` on Linux, `~/Library/Logs/ailter.log` on macOS; an existing config is never changed), the systemd user unit or the launchd agent with the absolute path of the installed binary, and starts it. `AILTER_AUTOSTART=1` answers yes without asking, `AILTER_AUTOSTART=0` never asks. Without a terminal the script does not ask and prints a hint. If systemd is not available for your user, it prints a warning and the installation still succeeds. When the service already exists, running the script again only restarts it with the new binary. Whatever the answer, the script also writes a missing starter config (an existing one is never changed; `AILTER_REPLACE_CONFIG=1` replaces it, see "Starter config"), so `ailter -name anthropic` works right after the installation.
 
 #### Archive (tar.gz)
 
@@ -164,7 +167,7 @@ git clone https://github.com/dv-proj/ailter.git && cd ailter && go install ./cmd
 
 | Installed with | Update |
 |---|---|
-| Windows installer | run a newer installer; tick "Start ailter at logon" again |
+| Windows installer | run a newer installer; tick "Start AIlter at logon" again |
 | Windows PowerShell script | run the `install.ps1` command again (an existing logon task is restored) |
 | Windows zip | unpack the new zip over the old files with `Expand-Archive -Force` (stop the running `ailter` first) |
 | Linux / macOS script | run the `install.sh` command again |
@@ -188,7 +191,7 @@ The proxy runs in the terminal until you press Ctrl+C. Point the client at `http
 
 Once the per-user config exists (the starter config), `ailter` loads it and every flag applies to all its configs: `-upstream` alone would point all of them at one upstream, and `-listen` would make the ports collide. Select one config with `-name <config>`, or use a separate file with `-config`. The examples below assume no per-user config, or use `-name`.
 
-With the starter config, `-name zai` runs only the Z.ai entry (port 8791); without a per-user config use `ailter -upstream https://api.z.ai`.
+With the starter config, `-name zai` runs only the Z.ai entry (port 8791); without a per-user config use `ailter -upstream https://api.z.ai` (a flagged run never creates the config).
 
 #### Windows
 
@@ -232,7 +235,7 @@ The agent only needs a different base URL; the API key stays in the agent and pa
 | Anthropic (Claude) | Claude Code, OpenCode, Cline, Aider | `anthropic` (8788) | `ANTHROPIC_BASE_URL=http://127.0.0.1:8788` |
 | Google (Gemini) | Gemini CLI, OpenCode, Continue | `gemini` (8789) | `GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8789` with `GEMINI_API_KEY` |
 | DeepSeek | OpenCode, Cline, Continue, Claude Code | `deepseek` (8790) | OpenAI-style `http://127.0.0.1:8790`; Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8790/anthropic` |
-| Z.ai (GLM) | OpenCode, Kilo Code, Claude Code | `zai` (8791) | Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8791/api/anthropic`; OpenAI-style `http://127.0.0.1:8791/api/coding/paas/v4` |
+| Z.ai (GLM) | OpenCode, Kilo Code, Claude Code, ZCode | `zai` (8791) | Claude Code `ANTHROPIC_BASE_URL=http://127.0.0.1:8791/api/anthropic`; OpenAI-style `http://127.0.0.1:8791/api/coding/paas/v4` |
 | Alibaba (Qwen) | Qwen Code, OpenCode, Continue, Claude Code | `qwen` (8792) | OpenAI-style `http://127.0.0.1:8792/compatible-mode/v1`; Anthropic-style `http://127.0.0.1:8792/apps/anthropic` |
 | Moonshot AI (Kimi API) | OpenCode, Claude Code (Moonshot API, Kimi models) | `moonshot` (8793) | OpenAI-style `http://127.0.0.1:8793/v1`; Anthropic-style `http://127.0.0.1:8793/anthropic` |
 | Moonshot AI (Kimi Code) | Kimi Code CLI, OpenCode, Claude Code | `kimi-code` (8794) | Anthropic-style `http://127.0.0.1:8794/coding/` (Claude Code: `ANTHROPIC_BASE_URL`); OpenAI-style `http://127.0.0.1:8794/coding/v1` |
@@ -256,6 +259,90 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
 
 Check a new setup with `AILTER_MODE=dry_run` first, then look at the log or audit file. Agents that send requests through their own cloud (for example IDE assistants with a vendor backend) cannot be filtered this way: the proxy only sees traffic that goes to it.
 
+#### Claude Code with a Claude subscription
+
+Claude Code CLI keeps the Claude account login (Pro, Max) when only `ANTHROPIC_BASE_URL` is set: requests go through the proxy, the subscription limits and billing stay. AIlter passes the `Authorization` and `anthropic-beta` headers unchanged, which is all the subscription login needs. Do not set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` for this: either one replaces the subscription with per-token billing.
+
+Linux, macOS, WSL:
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:8788 claude
+```
+
+Windows (PowerShell):
+
+```powershell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"; claude
+```
+
+To keep the setting, put it into `env` of `~/.claude/settings.json` (`%USERPROFILE%\.claude\settings.json` on Windows):
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8788"
+  }
+}
+```
+
+Check the route: the `anthropic` counters in `/_ailter/status` (or the tray icon) grow with every request. Through a proxy Remote Control is off. Some checks still go straight to `api.anthropic.com`: the fast mode check and the WebFetch domain check (`skipWebFetchPreflight` turns the latter off); `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` stops other background traffic.
+
+The Claude desktop app does not work this way. Its Chat tab talks to the Anthropic cloud and the proxy does not see it. Its Code tab ignores `ANTHROPIC_BASE_URL` from `settings.json` and from the environment; a gateway there needs Developer, Configure Third-Party Inference (after Help, Troubleshooting, Enable Developer Mode), which expects an API key or a gateway token instead of the subscription and has not been tried with ailter.
+
+#### Claude Code with Z.ai GLM
+
+Claude Code works with GLM models through the Anthropic-style API of Z.ai. Through AIlter only the host part of `ANTHROPIC_BASE_URL` changes: `https://api.z.ai/api/anthropic` becomes `http://127.0.0.1:8791/api/anthropic` (the `zai` config of the starter file, upstream `https://api.z.ai`). The Z.ai key stays in Claude Code and passes through unchanged. With a GLM Coding Plan subscription use the API key from the "GLM Coding Plan" section of the Z.ai profile, not from the other section with API keys.
+
+A separate settings directory keeps this setup apart from the regular Claude Code login. Example `~/.claude-glm/settings.json`:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "<your Z.ai API key>",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8791/api/anthropic",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3-flash[1m]",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.3[1m]",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.4[1m]",
+    "API_TIMEOUT_MS": "3000000"
+  },
+  "model": "sonnet"
+}
+```
+
+Run it with that directory:
+
+```bash
+CLAUDE_CONFIG_DIR=$HOME/.claude-glm claude
+```
+
+Model names depend on your Z.ai plan; take them from the Z.ai documentation. Check the route: the `zai` counters in `/_ailter/status` (or the tray icon) grow with every request. If AIlter is not running, Claude Code fails with a connection error; to go direct again, set `ANTHROPIC_BASE_URL` back to `https://api.z.ai/api/anthropic`.
+
+#### ZCode with Z.ai GLM
+
+ZCode (the Z.ai coding client) reaches the proxy only through a custom provider with an API key. Its built-in Z.ai providers (Z.ai Coding Plan, Z.ai account login) keep their own address and bypass AIlter. Checked on Windows with AIlter running on the same machine.
+
+1. Add a custom provider: name, for example `AIlter`; API format Anthropic Messages; Base URL `http://127.0.0.1:8791/api/anthropic`; API key: your Z.ai key. With a GLM Coding Plan subscription take the key from the "GLM Coding Plan" section of the Z.ai profile: the profile has two sections with API keys, and a key from the other section does not work with the Coding Plan.
+2. Add a model to it: Model ID `glm-5.3` (without the `[1m]` suffix, which only Claude Code uses). Keep Input types at Text and leave Native web search off: that search does not go through the proxy.
+3. Pick the model in the model menu and send a short request.
+
+ZCode saves the provider in its `provider_config.json`, the entry looks like this:
+
+```json
+{
+  "providerId": "new-provider",
+  "providerName": "AIlter",
+  "config": {
+    "group": "standard-personal",
+    "access": {"type": "api-key", "apiKey": "<your Z.ai API key>"},
+    "api": {"type": "anthropic-messages", "baseUrl": "http://127.0.0.1:8791/api/anthropic"},
+    "personalModelIds": ["glm-5.3"],
+    "modelOrder": ["glm-5.3"]
+  }
+}
+```
+
+Check the route: the `zai` counters in `/_ailter/status` (or the tray icon) grow with every request. A 404 means a wrong Model ID or Base URL, a 401 means the key does not fit the path. When ZCode runs on Windows and AIlter in WSL, Windows reaches the WSL port only with localhost forwarding (`localhostForwarding=true` or `networkingMode=mirrored` under `[wsl2]` in `%USERPROFILE%\.wslconfig`); check it with `curl.exe -s http://127.0.0.1:8786/_ailter/health` from PowerShell.
+
 ### Run in the background
 
 `ailter serve -config <file>` works on every OS. The built-in service commands exist only on Windows. On Linux and macOS the install script (`install.sh`) can create the service for you, see "Script" under Installation; otherwise you write a small service file by hand, as shown below. One service serves every config of the file (one port per config), so several upstreams need one file and one service, see "Several configs in one file".
@@ -273,7 +360,7 @@ ailter uninstall                             # stop and remove the tasks
 
 - Config: `%APPDATA%\ailter\config.jsonc`; created only if missing (the starter config: one entry per provider, see "Starter config"; `log.path` points to the log file), never overwritten. Adjust the entries there. If an existing config has no `log.path`, `install` prints a hint to add it.
 - Log: `%LOCALAPPDATA%\ailter\ailter.log` (`-log` changes it; it is written as `log.path` into a new config). It is rotated by size: 10 MB, 3 old files kept (`ailter.log.1` to `.3`); see `log.max_mb` and `log.keep`.
-- Afterwards point agents at `http://127.0.0.1:8787` (plus the usual path), see the table above. `status` shows whether the task exists and runs and queries `/_ailter/health`.
+- Afterwards point agents at `http://127.0.0.1:8787` (plus the usual path), see the table above. `status` shows whether the task exists and runs and queries `/_ailter/health`; with the status port on it also prints "Config loaded HH:MM:SS" and the last refused reload ("Last error: ...").
 - On other systems these commands print "install is only supported on Windows".
 
 #### Linux (systemd)
@@ -306,11 +393,15 @@ systemctl --user restart ailter           # after an update, or a config change 
 
 The service starts at login. To start it at boot without a login, run `loginctl enable-linger "$USER"` once.
 
+> Tip: `loginctl enable-linger "$USER"` starts the service at boot, before any login. Run it once; it needs no root.
+
+`Restart=on-failure` restarts the service after a crash, not after a clean exit, so `ailter stop` (see "Stop") leaves it stopped until the next `systemctl --user start ailter`.
+
 Without `log.path` the log goes to stderr, which journald collects. With `log.path` set (for example `~/.local/state/ailter/ailter.log`) the log goes to that file.
 
 #### macOS (launchd)
 
-A launchd user agent starts `ailter` at login and keeps it running. Create the config first (`~/.config/ailter/config.jsonc`), then create `~/Library/LaunchAgents/io.github.dv-proj.ailter.plist`. launchd does not expand `~` or `$HOME`: replace `/Users/YOU` with your real home path everywhere.
+A launchd user agent starts `ailter` at login and restarts it after a crash. A clean exit (`ailter stop`) leaves it stopped; `launchctl kickstart` or the next login starts it again. Create the config first (`~/.config/ailter/config.jsonc`), then create `~/Library/LaunchAgents/io.github.dv-proj.ailter.plist`. launchd does not expand `~` or `$HOME`: replace `/Users/YOU` with your real home path everywhere.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -329,7 +420,10 @@ A launchd user agent starts `ailter` at login and keeps it running. Create the c
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
   <string>/Users/YOU/Library/Logs/ailter.log</string>
   <key>StandardErrorPath</key>
@@ -373,11 +467,11 @@ ailter serve -check -config <file>
 ailter reload [-config f] [-status addr]
 ```
 
-`reload` asks the running ailter, through its status port (see "Status port and tray icon"), to read the config file again. The address is `-status` (`host:port` or URL) or, without it, `status_listen` of the config found by the usual rules (`-config`, `AILTER_CONFIG`, the per-user file). If the status port is off, `reload` says so and exits with 2: set `status_listen` once and restart. The file that is read is the one the process started with, with the same flags and environment (`-listen`, `-mode`, `AILTER_MODE` and so on keep winning over the file).
+`reload` asks the running AIlter, through its status port (see "Status port and tray icon"), to read the config file again. The address is `-status` (`host:port` or URL) or, without it, `status_listen` of the config found by the usual rules (`-config`, `AILTER_CONFIG`, the per-user file). If the status port is off, `reload` says so and exits with 2: set `status_listen` once and restart. The file that is read is the one the process started with, with the same flags and environment (`-listen`, `-mode`, `AILTER_MODE` and so on keep winning over the file).
 
 What a reload applies, for every config that runs: `allow`, `exclude`, `modules`, `custom`, `json`, `mode`, `restore`, `placeholder`, `max_body_mb`, `scan_timeout_ms` and `cache_mb`. The engine is rebuilt and swapped in one step: requests in flight finish with the old rules, the next request uses the new ones, the counters of the status port keep running. The audit and log files stay open.
 
-What needs a restart: `listen`, `upstream`, `network`, `log`, `audit`, `status_listen`, and the set of configs (a config added to or removed from the file). A reload does not touch these and prints them, per config, with the field names (for example `zai: listen, log.level`); the running proxy keeps working with the old values. Only the engine part of the same config is applied.
+What needs a restart: `listen`, `upstream`, `log`, `audit`, `status_listen`, `status_shutdown`, and the set of configs (a config added to or removed from the file). A reload does not touch these and prints them, per config, with the field names (for example `zai: listen, log.level`); the running proxy keeps working with the old values. Only the engine part of the same config is applied.
 
 If the new file is invalid, nothing changes: the old rules stay, `reload` prints the error (with the field name) and exits with 2. Exit codes: 0 applied (also when a restart is needed for some settings), 2 invalid config or status port off, 1 no answer from ailter. The tray has the same action, see "Tray icon".
 
@@ -387,6 +481,18 @@ The endpoint behind it is `POST /_ailter/reload` on the status port. It accepts 
 curl -X POST -H 'Content-Type: application/json' http://127.0.0.1:8786/_ailter/reload
 # {"applied":["zai"],"restart_needed":[{"config":"zai","fields":["listen"]}]}
 ```
+
+#### Stop
+
+```
+ailter stop [-config f] [-status addr]
+```
+
+`stop` asks the running AIlter, through its status port, to shut down: it finishes the requests in flight and exits with code 0. The address is found like for `reload`. Exit codes: 0 accepted (it is stopping), 2 refused (`status_shutdown` is `false`), status port off or invalid local config, 1 no answer. The endpoint is `POST /_ailter/shutdown` with the same guards as reload (`Content-Type: application/json`, no `Origin` header); it answers `202 {"status":"stopping"}`, or `403 {"error": ...}` when `status_shutdown` is `false`.
+
+`status_shutdown` is a config setting, `true` by default, shared by all configs of the process like `status_listen`; a change needs a restart. Set it to `false` to forbid stopping through the status port (`GET /_ailter/status` then reports `"shutdown_allowed": false`).
+
+Service managers: Windows Task Scheduler (restart on failure only), systemd (`Restart=on-failure`) and the launchd plist of this manual (`SuccessfulExit` false) all treat exit code 0 as a deliberate stop and do not restart AIlter. The service starts again at the next logon or start command.
 
 #### Restart
 
@@ -417,7 +523,8 @@ ailter init [-config f] [-log f] [-status-port N] [-replace-config]   # create t
 ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N] [-replace-config]   # Windows: run at logon via Task Scheduler
 ailter uninstall                                             # Windows: remove the logon tasks
 ailter status [-config f]                                    # Windows: installed / running / health check
-ailter reload [-config f] [-status addr]                     # apply the config file to the running ailter (needs the status port)
+ailter reload [-config f] [-status addr]                     # apply the config file to the running AIlter (needs the status port)
+ailter stop [-config f] [-status addr]                       # stop the running AIlter (needs the status port; see status_shutdown)
 ailter version                                               # the version (also -version)
 ailter help                                                  # all commands (also -h, --help)
 ```
@@ -430,13 +537,14 @@ ailter help                                                  # all commands (als
 
 ### Status port and tray icon
 
-Every `ailter serve` process that runs from a config file (all configs of the file together) can also open one small **status port**. It is **off by default**; `127.0.0.1:8786` is only the value the installers and examples suggest. It answers two GET paths, the POST path `/_ailter/reload` and nothing else:
+Every `ailter serve` process that runs from a config file (all configs of the file together) can also open one small **status port**. It is **off by default**; `127.0.0.1:8786` is only the value the installers and examples suggest. It answers two GET paths, the POST paths `/_ailter/reload` and `/_ailter/shutdown` and nothing else:
 
 | Path | Answer |
 |---|---|
 | `/_ailter/health` | `200 {"status":"ok"}` |
-| `/_ailter/status` | JSON: `version`, `pid`, `started`, `uptime_s` and, for every config, `name`, `listen`, `upstream` (a password in the URL is shown as `***`), `mode`, `requests`, `redacted`, `blocked`, `errors`, `last_request` |
+| `/_ailter/status` | JSON: `version`, `pid`, `host` (host name of the machine, empty when unknown), `started`, `uptime_s`, `shutdown_allowed`, `config_loaded_at` (when the config was last loaded successfully: start or the last good reload) and `last_error` (text of the last refused reload, absent when the last load worked) and, for every config, `name`, `listen`, `upstream` (a password in the URL is shown as `***`), `mode`, `requests`, `redacted`, `blocked`, `errors`, `last_request` |
 | `POST /_ailter/reload` | reads the config file again, see "Apply a config change": JSON `applied` (config names) and `restart_needed` (`config`, `fields`); `400 {"error": ...}` when the new config is invalid |
+| `POST /_ailter/shutdown` | stops AIlter, see "Stop": `202 {"status":"stopping"}`, or `403 {"error": ...}` when `status_shutdown` is `false` |
 
 ```bash
 curl http://127.0.0.1:8786/_ailter/status
@@ -444,9 +552,11 @@ curl http://127.0.0.1:8786/_ailter/status
 
 The counters start at zero when the process starts. `requests` counts requests with a body that were scanned, `redacted` the values that were replaced, `blocked` the requests rejected by a `block` action (403), `errors` the requests that failed in scanning or toward the upstream. Request content is never stored or shown.
 
-Setting: `status_listen` in a config (also `-status-listen`, `AILTER_STATUS_LISTEN`), off by default. It must be a loopback address (`127.0.0.1`, `::1` or `localhost`) with a port, and must differ from every `listen`. `"off"` switches it off explicitly (useful in `_default`). The port is shared by all configs of the process, so set it once, best in `_default`; different values in two configs are a config error. Without `status_listen` there is no status port. One `ailter` per user is expected: when another ailter already answers on the status port, `serve` exits with code 1 and a message. If some other program holds the port, the proxy still starts and writes a warning.
+The tray header and tooltip name the machine ("AIlter 1.0 on myhost: running"), because `ailter-tray -status` can watch an AIlter elsewhere. `status_listen` itself stays loopback-only, so that needs a tunnel or port forward (for example `ssh -L 8786:127.0.0.1:8786 host`, or WSL localhost forwarding).
 
-To enable the monitor by hand, add the line to the config (then restart ailter):
+Setting: `status_listen` in a config (also `-status-listen`, `AILTER_STATUS_LISTEN`), off by default. It must be a loopback address (`127.0.0.1`, `::1` or `localhost`) with a port, and must differ from every `listen`. `"off"` switches it off explicitly (useful in `_default`). The port is shared by all configs of the process, so set it once, best in `_default`; different values in two configs are a config error. Without `status_listen` there is no status port. `status_shutdown` (default `true`) decides whether `POST /_ailter/shutdown` and `ailter stop` may stop the process; it follows the same sharing rule and has no flag or environment variable. One `ailter` per user is expected: when another AIlter already answers on the status port, `serve` exits with code 1 and a message. If some other program holds the port, the proxy still starts and writes a warning.
+
+To enable the monitor by hand, add the line to the config (then restart AIlter):
 
 ```json
 {
@@ -458,23 +568,25 @@ To enable the monitor by hand, add the line to the config (then restart ailter):
 
 `ailter-tray` is a separate small program that shows an icon in the notification area (Windows) or the system tray (Linux desktops) and polls the status port every 5 seconds:
 
-- the icon is green when ailter runs, grey when it does not answer, amber when some config is in `dry_run`;
-- the tooltip is a one-line summary ("ailter: 2 upstreams, 41 redacted");
-- the menu lists every config (`name  listen -> upstream host  N req, M redacted`, blocked and errors only when not zero), then "Open log", "Open config", "Reload config" (when running), "Start proxy" (when stopped) and "Quit tray". "Reload config" does what `ailter reload` does and shows the result in the first line and the tooltip for 15 seconds ("reloaded", "reloaded, restart needed: zai: listen", "reload failed: ..."). Quitting the tray never stops the proxy.
+- the icon is green when AIlter runs, grey when it does not answer, amber when some config is in `dry_run`;
+- the tooltip is a one-line summary ("AIlter: 2 upstreams, 41 redacted");
+- the menu lists every config (`name  listen -> upstream host  N req, M redacted`, blocked and errors only when not zero), then a line "Config loaded HH:MM:SS" (local time, with the date when it is not today; it shows that "Reload config" worked) and, only after a refused reload, "Last error: ..." (one line, the tooltip has the longer text), then "Open log", "Open config", "Reload config" (when running), "Stop AIlter" (when running and `status_shutdown` allows it), "Launch AIlter" (when stopped) and "Quit tray". "Reload config" does what `ailter reload` does and shows the result in the first line and the tooltip for 15 seconds ("reloaded", "reloaded, restart needed: zai: listen", "reload failed: ..."). "Stop AIlter" does what `ailter stop` does ("stop requested", "stop is disabled in the config (status_shutdown)", "stop failed: ..."); there is no confirmation. "Launch AIlter" starts the background service when there is one (`systemctl --user start ailter` on Linux, `schtasks /Run /TN ailter` on Windows, `launchctl kickstart gui/<uid>/io.github.dv-proj.ailter` on macOS) and starts `ailter serve` itself, detached and without a console window, when the service command fails; if both fail the first line says "launch failed: ...". It is hidden when `status_listen` is off, because the tray cannot tell whether AIlter runs. Quitting the tray never stops the proxy.
 
-Flags: `-status` (URL or `host:port`, env `AILTER_STATUS_ADDR`; without it the address is taken from `status_listen` of the config, and `http://127.0.0.1:8786` is used only when no config is known), `-interval` (default `5s`), `-config`, `-log` (the log file to open; otherwise taken from the config), `-ailter` (path of `ailter`, default: next to the tray), `-start` (start `ailter serve` without a console window if nothing answers), `-debug-log` (a file for diagnostics: the tray is a GUI program without stderr), `-version`.
+Flags: `-status` (URL or `host:port`, env `AILTER_STATUS_ADDR`; without it the address is taken from `status_listen` of the config, and `http://127.0.0.1:8786` is used only when no config is known), `-interval` (default `5s`), `-config`, `-log` (the log file to open; otherwise taken from the config), `-ailter` (path of `ailter`, default: next to the tray), `-start` (do what "Launch AIlter" does if nothing answers), `-debug-log` (a file for diagnostics: the tray is a GUI program without stderr), `-version`.
 
 Where it is: the Windows zip and installers and the Linux `tar.gz` contain `ailter-tray`. There is no macOS build yet (the menu bar needs a native toolchain). Linux needs a desktop that shows tray icons (StatusNotifier: KDE, GNOME with the AppIndicator extension, XFCE, and so on). On a server, without `DISPLAY` or `WAYLAND_DISPLAY`, and in WSL the tray prints "no graphical session, nothing to do" and exits with 0, so it is safe to put in any autostart.
 
-When the config exists and `status_listen` is off, the tray does not poll: the header reads "ailter: status port is off (set status_listen in the config)", the icon is grey, and "Open config" still works.
+When the config exists and `status_listen` is off, the tray does not poll: the header reads "AIlter: status port is off (set status_listen in the config)", the icon is grey, and "Open config" still works.
+
+WSL2: a Windows tray can stop an `ailter` that runs in WSL2 when localhost forwarding makes its status port reachable from Windows (see the ZCode note above); "Launch AIlter" always starts the Windows copy. This setup was not tested from the tray side.
 
 How it is installed:
 
 - **Status port question:** when you choose the tray icon, the scripts ask `Status port for the tray icon [8786]:` (Enter means 8786; `AILTER_STATUS_PORT=N` answers in advance; without a terminal 8786 is used). The Windows installer has a wizard page "Status port" (default 8786, shown when the tray task is ticked); silent installs take `/STATUSPORT=N`. A new config gets `status_listen`; an existing config is never edited, a hint with the exact line to add is printed instead.
 
-- **Windows:** the installer has a checkbox "Show the ailter icon in the notification area at logon". The PowerShell script asks the same question (`AILTER_TRAY=1` or `0` answers in advance; it is asked only when you did not choose to run ailter at logon, because that choice registers the icon as well). `ailter install` registers a second logon task `ailter-tray` when `ailter-tray.exe` is next to `ailter.exe`; `ailter install -tray-only` registers only the icon. `ailter install ... -status-port N` creates a missing config with `"status_listen":"127.0.0.1:N"` (also with `-tray-only`); an existing config is not edited, the command prints the line to add. `ailter uninstall` removes both tasks, `ailter status` shows both. The tray task does not start the proxy: the task `ailter` does.
-- **Linux:** `install.sh` puts `ailter-tray` next to `ailter`. In a graphical session (not WSL) it asks "Show the ailter icon in the system tray (starts at login)? [y/N]" (`AILTER_TRAY=1` or `0` answers in advance) and writes `~/.config/autostart/ailter-tray.desktop`. `uninstall.sh` removes the file and stops the tray.
-- **By hand:** run `ailter-tray` (add `-start` if it should also start `ailter serve` without a console window). To start it at login, put it into your desktop's autostart.
+- **Windows:** the installer has a checkbox "Show the AIlter icon in the notification area at logon". The PowerShell script asks the same question (`AILTER_TRAY=1` or `0` answers in advance; it is asked only when you did not choose to run AIlter at logon, because that choice registers the icon as well). `ailter install` registers a second logon task `ailter-tray` when `ailter-tray.exe` is next to `ailter.exe`; `ailter install -tray-only` registers only the icon. `ailter install ... -status-port N` creates a missing config with `"status_listen":"127.0.0.1:N"` (also with `-tray-only`); an existing config is not edited, the command prints the line to add. `ailter uninstall` removes both tasks, `ailter status` shows both. The tray task does not start the proxy: the task `ailter` does. Start menu: the installer has the checked task "Add the AIlter tray icon to the Start menu" (silent: `/TASKS=startmenu`; with `/TASKS` only the listed tasks run), `install.ps1` creates the same shortcut `AIlter` unless `AILTER_START_MENU=0`. It starts `ailter-tray.exe` without arguments, so the tray reads the config from the default path or `AILTER_CONFIG`; the shortcut is per user, and the uninstallers remove it.
+- **Linux:** `install.sh` puts `ailter-tray` next to `ailter`. In a graphical session (not WSL) it asks "Show the AIlter icon in the system tray (starts at login)? [y/N]" (`AILTER_TRAY=1` or `0` answers in advance) and writes `~/.config/autostart/ailter-tray.desktop`. `uninstall.sh` removes the file and stops the tray.
+- **By hand:** run `ailter-tray` (add `-start` if it should also launch AIlter when nothing answers). To start it at login, put it into your desktop's autostart.
 
 ### Troubleshooting
 
@@ -490,13 +602,13 @@ How it is installed:
 
 ### Basics
 
-Precedence: flag > environment > config file > built-in defaults. The file comes from `-config`, then `AILTER_CONFIG`, then the per-user file when it exists: `%APPDATA%\ailter\config.jsonc` on Windows, `~/.config/ailter/config.jsonc` on Linux and macOS (`$XDG_CONFIG_HOME/ailter/config.jsonc` when set). The installers, `ailter install`, `ailter status` and the tray use the same file. Without any file the defaults are used and the status port is off. Unknown fields and any invalid value stop the process with exit code 2 and a message that names the field.
+Precedence: flag > environment > config file > built-in defaults. The file comes from `-config`, then `AILTER_CONFIG`, then the per-user file when it exists: `%APPDATA%\ailter\config.jsonc` on Windows, `~/.config/ailter/config.jsonc` on Linux and macOS (`$XDG_CONFIG_HOME/ailter/config.jsonc` when set). The installers, `ailter install`, `ailter status` and the tray use the same file. Without any file the defaults are used and the status port is off; only a bare `ailter` creates the per-user file (see "Starter config"). Unknown fields and any invalid value stop the process with exit code 2 and a message that names the field.
 
 The file is a JSON object whose keys are config names, and each value holds the config fields (examples below). The reserved key `_default` holds values shared by all configs, see "Several configs in one file". The fields below are those inside one config.
 
 The per-user file is named `config.jsonc` (JSON with comments, see below). With `-config` or `AILTER_CONFIG` any file name works.
 
-The file may contain `//` line comments and `/* */` block comments; the loader strips them before parsing. Trailing commas are still errors, and error line numbers stay correct.
+The file may contain `//` line comments and `/* */` block comments; the loader strips them before parsing. Trailing commas before `}` or `]` are allowed (also with comments in between), and error line numbers stay correct.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -509,9 +621,9 @@ The file may contain `//` line comments and `/* */` block comments; the loader s
 
 ### Starter config
 
-The installers create the per-user config (see "Basics" for the path) when it is missing and never overwrite it; `ailter init [-config f] [-log f] [-status-port N]` does the same by hand on any OS. The new file has one config per provider, with `log.path` and, if you chose a status port, `status_listen` in `_default`.
+The installers create the per-user config (see "Basics" for the path) when it is missing and never overwrite it; `ailter init [-config f] [-log f] [-status-port N]` does the same by hand on any OS. A bare `ailter` or `ailter serve` (no flags or arguments) also creates the missing per-user config, without `log.path` and with the status port off, prints one line with its path to stderr and runs it; if the file cannot be created it prints a warning and goes on without a file. With any flag, with `-config` or with `AILTER_CONFIG` set, no file is created. The new file has one config per provider, with `log.path` and, if you chose a status port, `status_listen` in `_default`.
 
-The file is JSON with comments. It starts with a header comment. `_default` also holds commented-out examples of `allow`, `exclude`, `modules`, `custom`, `audit`, `max_body_mb` and `network`, followed by the real key `"mode": "enforce"`. The `modules` and `exclude` examples are generated from the module catalogue, so they list every entity (with its default action and params) and every exclusion; a new module appears there on its own. To switch an example on, remove the `// ` in front of its lines. Each provider config has a comment line `Clients: ...` naming the agents that use it.
+The file is JSON with comments. It starts with a header comment. `_default` also holds commented-out examples of `allow`, `exclude`, `custom`, `audit`, `max_body_mb` and `network`, and a live `"modules": {` ... `},` block whose entity lines are commented out, followed by the real key `"mode": "enforce"`. The `modules` and `exclude` examples are generated from the module catalogue, so they list every entity (with its default action and params) and every exclusion; a new module appears there on its own. To switch an example on, remove the `// ` in front of its lines; the `modules` braces are already on, so uncomment only the entity lines you need (the last one may keep its comma). Each provider config has a comment line `Clients: ...` naming the agents that use it.
 
 To get the starter config when a config already exists, replace it: `ailter init -replace-config` (and `ailter install -replace-config` on Windows) renames the old file to `config.YYYYMMDD-HHMMSS.jsonc` (the date and time of the replacement; `-N` is added before `.jsonc` if the name is taken) and writes the new one; nothing is deleted. The default is to keep the old config. `install.sh` and `install.ps1` ask for it when an existing config is found and a service or the tray icon is being set up for the first time (`AILTER_REPLACE_CONFIG=1` answers yes, `0` never asks), and the Windows installer has the unchecked task "Replace the existing config with the starter config" (silent: `/TASKS=replaceconfig`), shown only when a config exists. The ports of the table follow:
 
@@ -644,7 +756,7 @@ Names, addresses and company names are not detected automatically. Add them to `
 
 ### JSON requests
 
-Strings are scanned one by one with these rules: values under `json.skip_keys` (`model`, `role`, `type`, `id`, `tool_use_id`, ...) in the request structure and base64/data-URI blobs are not touched (inside JSON that arrives as a string, such as the content of a file the agent read, `skip_keys` do not apply, so a phone under `id` is found there); values under secret keys (`password`, `apiKey`, `authorization`, ...) are redacted as a whole, even when they look like base64 (a name counts as secret also with a qualifier after the root, such as `secret_key`, `aws_secret_access_key` or `token_value`; `token_count` and `max_tokens` do not); a base64 blob that decodes to a PEM private key is redacted too; plain JSON integers of 10 or more digits (INN, phone, card) are scanned too and become strings when redacted; JSON embedded in strings (OpenAI `function.arguments`) is parsed and scanned. `thinking` and `signature` are opaque: sent and shown unchanged, never restored.
+Tool definitions are not scanned: the values of the top-level keys `tools`, `functions`, `function_declarations` and `functionDeclarations` go to the provider unchanged, because redacting a schema (a `$schema` date, a number in a description) makes the provider reject it; tool call arguments and results are scanned as usual. Strings are scanned one by one with these rules: values under `json.skip_keys` (`model`, `role`, `type`, `id`, `tool_use_id`, ...) in the request structure and base64/data-URI blobs are not touched (inside JSON that arrives as a string, such as the content of a file the agent read, `skip_keys` do not apply, so a phone under `id` is found there); values under secret keys (`password`, `apiKey`, `authorization`, ...) are redacted as a whole, even when they look like base64 (a name counts as secret also with a qualifier after the root, such as `secret_key`, `aws_secret_access_key` or `token_value`; `token_count` and `max_tokens` do not); a base64 blob that decodes to a PEM private key is redacted too; plain JSON integers of 10 or more digits (INN, phone, card) are scanned too and become strings when redacted; JSON embedded in strings (OpenAI `function.arguments`) is parsed and scanned. `thinking` and `signature` are opaque: sent and shown unchanged, never restored.
 
 ### Several configs in one file
 
@@ -707,7 +819,7 @@ Corporate proxy from the environment, with the company root certificate:
 {"default": {"network": {"proxy": "env", "ca_file": "/etc/ssl/corp-root.pem"}}}
 ```
 
-WireGuard or OpenVPN: if the VPN routes all traffic, ailter needs no settings. `bind` is for split tunnels and hosts with several interfaces, and it works as a kill switch: the interface is looked up on every connection, so a reconnect with a new address is fine, but while the interface is missing or down, requests fail with 502 and never go out over the normal route.
+WireGuard or OpenVPN: if the VPN routes all traffic, AIlter needs no settings. `bind` is for split tunnels and hosts with several interfaces, and it works as a kill switch: the interface is looked up on every connection, so a reconnect with a new address is fine, but while the interface is missing or down, requests fail with 502 and never go out over the normal route.
 
 ```json
 {"default": {"network": {"bind": "wg0"}}}
@@ -760,7 +872,7 @@ Where the log is by default:
 Requests are fail-closed: a request body that cannot be read (400, `cannot read the request body`), a block, a scan timeout (503), a panic in a module (500), a compressed, multipart or non-UTF-8 body (415) or an oversize body (413) returns an Anthropic/OpenAI-compatible error and nothing is forwarded:
 
 ```json
-{"type":"error","error":{"type":"ailter_blocked","message":"ailter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
+{"type":"error","error":{"type":"ailter_blocked","message":"AIlter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
 ```
 
 ## Uninstall
@@ -769,7 +881,7 @@ Requests are fail-closed: a request body that cannot be read (400, `cannot read 
 
 #### Installer
 
-Settings → Apps → ailter → Uninstall (removes the files, the logon task and the PATH entry).
+Settings → Apps → AIlter → Uninstall (removes the files, the logon task and the PATH entry).
 
 #### PowerShell script
 
@@ -853,7 +965,7 @@ These are limits of the current version that are rare or hard to remove. Each on
 
 ## Limits
 
-Headers, URL path and query are not scanned or changed. There is no response-side detection, no forward/MITM mode and no fail-open option; a config change is applied by `ailter reload` (not `listen`, `upstream`, `network`, `log`, `audit`, `status_listen`) or a restart. See spec section 1.
+Headers, URL path and query are not scanned or changed. There is no response-side detection, no forward/MITM mode and no fail-open option; a config change is applied by `ailter reload` (not `listen`, `upstream`, `log`, `audit`, `status_listen`) or a restart. See spec section 1.
 
 ## Development
 

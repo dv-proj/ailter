@@ -12,4 +12,8 @@ const (
 	versionTest     = "v1.2.3"
 	mimePlain       = "text/plain"
 	noStore         = "no-store"
+	fmtCallsN       = "calls %d"
+	fmtCodeBody     = "%d %s"
+	evilOrigin      = "https://evil.example"
+	startedRFC      = "2026-01-02T03:04:05Z"
 )

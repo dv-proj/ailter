@@ -11,6 +11,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/vocab"
 )
 
 // namedSched records calls into a log shared by several fakes, to check the order.
@@ -70,7 +71,7 @@ func TestBuildTrayTaskXML(t *testing.T) {
 		"<UserId>PC\\a&amp;b</UserId>", "<LogonTrigger>", "<RunLevel>LeastPrivilege</RunLevel>",
 		"<Hidden>true</Hidden>", "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
 		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", `<Command>C:\x y\ailter-tray.exe</Command>`,
-		`<Arguments>-config &quot;C:\c.json&quot;</Arguments>`, "ailter tray icon",
+		`<Arguments>-config &quot;C:\c.json&quot;</Arguments>`, vocab.ProductName + " tray icon",
 	} {
 		if !strings.Contains(x, w) {
 			t.Errorf("missing %q", w)

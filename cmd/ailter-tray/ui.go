@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -20,10 +21,12 @@ func runUI(ctx context.Context, opts tray.Options) {
 	defer cancel()
 	client := &tray.Client{Base: opts.Status}
 
-	if opts.Start && opts.Ailter != "" && !opts.StatusOff {
+	if opts.Start && !opts.StatusOff {
 		if _, err := client.Fetch(ctx); err != nil {
-			log.Printf("proxy does not answer (%v), starting it", err)
-			startProxy(opts)
+			log.Printf("proxy does not answer (%v), launching it", err)
+			if err := launch(ctx, opts); err != nil {
+				log.Printf("launch: %v", err)
+			}
 		}
 	}
 
@@ -34,15 +37,20 @@ func runUI(ctx context.Context, opts tray.Options) {
 	systray.Run(func() { onReady(ctx, cancel, opts, client) }, cancel)
 }
 
-func startProxy(opts tray.Options) {
-	if opts.Ailter == "" {
-		return
+// launchPlan is how this tray starts AIlter: the background service if there
+// is one, else the binary.
+func launchPlan(opts tray.Options) []tray.Step {
+	return tray.LaunchPlan(platform.Current(), os.Getuid(), opts.Ailter, opts.Config)
+}
+
+// launch starts AIlter by the first way of the plan that works.
+func launch(ctx context.Context, opts tray.Options) error {
+	step, err := tray.RunPlan(ctx, tray.ExecRunner{}, launchPlan(opts))
+	if err != nil {
+		return err
 	}
-	if err := tray.Launch(tray.StartCommand(opts.Ailter, opts.Config)); err != nil {
-		log.Printf("start proxy: %v", err)
-		return
-	}
-	log.Printf("started %s", opts.Ailter)
+	log.Printf("launched: %s", step)
+	return nil
 }
 
 func openFile(path string) {
@@ -56,9 +64,9 @@ const noteTTL = 15 * time.Second
 
 func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, client *tray.Client) {
 	systray.SetIcon(icons.Data(icons.Stopped, platform.Current()))
-	systray.SetTooltip(string(vocab.Ailter))
+	systray.SetTooltip(vocab.ProductName)
 
-	header := systray.AddMenuItem(string(vocab.Ailter), "")
+	header := systray.AddMenuItem(vocab.ProductName, "")
 	header.Disable()
 	cfgItems := make([]*systray.MenuItem, tray.MaxConfigLines)
 	for i := range cfgItems {
@@ -66,6 +74,12 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 		cfgItems[i].Disable()
 		cfgItems[i].Hide()
 	}
+	loadedItem := systray.AddMenuItem("", "")
+	loadedItem.Disable()
+	loadedItem.Hide()
+	errItem := systray.AddMenuItem("", "")
+	errItem.Disable()
+	errItem.Hide()
 	systray.AddSeparator()
 	var mLog, mConfig *systray.MenuItem
 	if opts.Log != "" {
@@ -76,8 +90,10 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 	}
 	mReload := systray.AddMenuItem("Reload config", "Apply the config file to the running proxy")
 	mReload.Hide()
-	mStart := systray.AddMenuItem("Start proxy", "Run ailter serve in the background")
-	mStart.Hide()
+	mLaunch := systray.AddMenuItem(tray.LaunchTitle, tray.LaunchTooltip)
+	mLaunch.Hide()
+	mStop := systray.AddMenuItem(tray.StopTitle, tray.StopTooltip)
+	mStop.Hide()
 	mQuit := systray.AddMenuItem("Quit tray", "Close this icon; the proxy keeps running")
 
 	clicked := func(m *systray.MenuItem) <-chan struct{} {
@@ -86,17 +102,18 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 		}
 		return m.ClickedCh
 	}
+	canLaunch := len(launchPlan(opts)) > 0
 	var (
 		mu       sync.Mutex // the poller and the click handlers both redraw the menu
 		cur      tray.State
-		note     string // result of the last reload, shown for noteTTL
+		note     string // result of the last reload, stop or launch, shown for noteTTL
 		noteGen  int
 		lastIcon icons.Kind // "" until the first icon is set
 	)
 	render := func() { // the caller holds mu
 		s := cur
 		s.Note = note
-		m := tray.BuildMenu(s, opts.Ailter != "")
+		m := tray.BuildMenu(s, canLaunch)
 		header.SetTitle(m.Header)
 		for i, it := range cfgItems {
 			if i < len(m.Configs) {
@@ -106,10 +123,26 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 				it.Hide()
 			}
 		}
-		if m.ShowStart {
-			mStart.Show()
+		for _, l := range []struct {
+			it   *systray.MenuItem
+			text string
+		}{{loadedItem, m.Loaded}, {errItem, m.LastError}} {
+			if l.text != "" {
+				l.it.SetTitle(l.text)
+				l.it.Show()
+			} else {
+				l.it.Hide()
+			}
+		}
+		if m.ShowLaunch {
+			mLaunch.Show()
 		} else {
-			mStart.Hide()
+			mLaunch.Hide()
+		}
+		if m.ShowStop {
+			mStop.Show()
+		} else {
+			mStop.Hide()
 		}
 		if m.ShowReload {
 			mReload.Show()
@@ -128,17 +161,16 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 		cur = s
 		render()
 	}
-	reload := func() {
-		res, err := client.Reload(ctx)
-		if err != nil {
-			log.Printf("reload: %v", err)
-		}
+	setNote := func(text string) {
 		mu.Lock()
 		defer mu.Unlock()
-		note = tray.ReloadNote(res, err)
+		note = text
 		noteGen++
 		gen := noteGen
 		render()
+		if text == "" {
+			return
+		}
 		time.AfterFunc(noteTTL, func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -147,6 +179,27 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 				render()
 			}
 		})
+	}
+	reload := func() {
+		res, err := client.Reload(ctx)
+		if err != nil {
+			log.Printf("reload: %v", err)
+		}
+		setNote(tray.ReloadNote(res, err))
+	}
+	stopProxy := func() {
+		err := client.Shutdown(ctx)
+		if err != nil {
+			log.Printf("stop: %v", err)
+		}
+		setNote(tray.StopNote(err))
+	}
+	launchProxy := func() {
+		err := launch(ctx, opts)
+		if err != nil {
+			log.Printf("launch: %v", err)
+		}
+		setNote(tray.LaunchNote(err))
 	}
 	go func() {
 		for {
@@ -157,8 +210,10 @@ func onReady(ctx context.Context, cancel context.CancelFunc, opts tray.Options, 
 				openFile(opts.Config)
 			case <-mReload.ClickedCh:
 				go reload()
-			case <-mStart.ClickedCh:
-				startProxy(opts)
+			case <-mLaunch.ClickedCh:
+				go launchProxy()
+			case <-mStop.ClickedCh:
+				go stopProxy()
 			case <-mQuit.ClickedCh:
 				cancel()
 				return

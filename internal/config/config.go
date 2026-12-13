@@ -25,18 +25,21 @@ import (
 
 // Config is the JSON config file (spec 4.2).
 type Config struct {
-	Listen        string    `json:"listen"`
-	StatusListen  string    `json:"status_listen"`
-	AllowRemote   bool      `json:"allow_remote"`
-	Upstream      string    `json:"upstream"`
-	Mode          mode.Mode `json:"mode"`
-	Restore       bool      `json:"restore"`
-	Placeholder   string    `json:"placeholder"`
-	MaxBodyMB     int       `json:"max_body_mb"`
-	ScanTimeoutMS int       `json:"scan_timeout_ms"`
-	CacheMB       int       `json:"cache_mb"`
-	Allow         []string  `json:"allow"`
-	Exclude       []string  `json:"exclude"`
+	Listen       string `json:"listen"`
+	StatusListen string `json:"status_listen"`
+	// StatusShutdown lets POST /_ailter/shutdown on the status port stop the
+	// process. Process-wide like StatusListen.
+	StatusShutdown bool      `json:"status_shutdown"`
+	AllowRemote    bool      `json:"allow_remote"`
+	Upstream       string    `json:"upstream"`
+	Mode           mode.Mode `json:"mode"`
+	Restore        bool      `json:"restore"`
+	Placeholder    string    `json:"placeholder"`
+	MaxBodyMB      int       `json:"max_body_mb"`
+	ScanTimeoutMS  int       `json:"scan_timeout_ms"`
+	CacheMB        int       `json:"cache_mb"`
+	Allow          []string  `json:"allow"`
+	Exclude        []string  `json:"exclude"`
 
 	JSON  JSONConfig  `json:"json"`
 	Log   LogConfig   `json:"log"`
@@ -196,14 +199,16 @@ const errConfigFmt = "config: %v"
 const (
 	keyListen       = "listen"
 	KeyStatusListen = "status_listen"
-	keyUpstream     = "upstream"
-	keyMode         = "mode"
-	keyLogLevel     = "log.level"
-	keyLog          = "log"
-	keyAudit        = "audit"
-	keyNetwork      = "network"
-	keyModules      = "modules"
-	keyAction       = "action"
+	// KeyStatusShutdown is the status_shutdown setting.
+	KeyStatusShutdown = "status_shutdown"
+	keyUpstream       = "upstream"
+	keyMode           = "mode"
+	keyLogLevel       = "log.level"
+	keyLog            = "log"
+	keyAudit          = "audit"
+	keyNetwork        = "network"
+	keyModules        = "modules"
+	keyAction         = "action"
 )
 
 // defaultExclude is the default "exclude" list, taken from the exclusion table.
@@ -219,17 +224,18 @@ func defaultExclude() []string {
 func Default() *Config {
 	o := filter.DefaultOptions()
 	return &Config{
-		Listen:        "127.0.0.1:" + strconv.Itoa(FirstStarterPort),
-		StatusListen:  StatusOff,
-		Upstream:      "https://api.z.ai",
-		Mode:          mode.Enforce,
-		Restore:       true,
-		Placeholder:   filter.DefaultPlaceholder,
-		MaxBodyMB:     64,
-		ScanTimeoutMS: 3000,
-		CacheMB:       filter.DefaultCacheBytes >> 20,
-		Allow:         []string{},
-		Exclude:       defaultExclude(),
+		Listen:         "127.0.0.1:" + strconv.Itoa(FirstStarterPort),
+		StatusListen:   StatusOff,
+		StatusShutdown: true,
+		Upstream:       "https://api.z.ai",
+		Mode:           mode.Enforce,
+		Restore:        true,
+		Placeholder:    filter.DefaultPlaceholder,
+		MaxBodyMB:      64,
+		ScanTimeoutMS:  3000,
+		CacheMB:        filter.DefaultCacheBytes >> 20,
+		Allow:          []string{},
+		Exclude:        defaultExclude(),
 		JSON: JSONConfig{SkipKeys: o.SkipKeys, SecretKeys: o.SecretKeys,
 			SkipBase64Min: o.SkipBase64Min, EmbeddedDepth: o.EmbeddedDepth},
 		Log:     LogConfig{Level: LogLevelInfo, Format: LogFormatText, MaxMB: 10, Keep: 3},

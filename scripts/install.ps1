@@ -1,11 +1,11 @@
-# Installs ailter from a GitHub release (Windows, no Go needed, no administrator rights).
+# Installs AIlter from a GitHub release (Windows, no Go needed, no administrator rights).
 #   irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | iex
 # Env:
 #   AILTER_VERSION      X.Y.Z or vX.Y.Z (default: the latest published release)
 #   AILTER_INSTALL_DIR  target directory (default: %LOCALAPPDATA%\ailter)
 #   AILTER_AUTOSTART    1: also run "ailter install -now" (start at logon); 0: never ask, skip;
 #                       unset: ask in an interactive session (default answer: no)
-#   AILTER_TRAY         1: show the ailter icon in the notification area at logon (ailter install -tray-only -now);
+#   AILTER_TRAY         1: show the AIlter icon in the notification area at logon (ailter install -tray-only -now);
 #                       0: never ask, skip; unset: ask in an interactive session (default answer: no).
 #                       Only used when the logon task is not set up: "ailter install -now" registers the tray task too
 #   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon (ailter install -status-port N):
@@ -15,6 +15,7 @@
 #                       (one entry per AI provider; ailter install -replace-config); 0: never ask, keep it; unset: ask
 #                       in an interactive session when the logon task or the tray icon is set up for the first time
 #   AILTER_NO_PATH      set to 1 to leave the user PATH untouched
+#   AILTER_START_MENU   0: do not add the "AIlter" tray shortcut to the Start menu (default: add it, no question)
 #   AILTER_BASE_URL     release download base (default: https://github.com/dv-proj/ailter/releases)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -155,11 +156,11 @@ else {
   try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
   if ($interactive) {
     try {
-      $answer = Read-Host 'Run ailter in the background at logon (Task Scheduler task, no administrator rights)? [y/N]'
+      $answer = Read-Host 'Run AIlter in the background at logon (Task Scheduler task, no administrator rights)? [y/N]'
       $autostart = ($answer -match '^\s*(y|yes|д|да)\s*$')
     } catch {}
   } else {
-    Write-Host 'To run ailter at logon: set AILTER_AUTOSTART=1 and run this script again, or run: ailter install -now'
+    Write-Host 'To run AIlter at logon: set AILTER_AUTOSTART=1 and run this script again, or run: ailter install -now'
   }
 }
 if ($autostart) {
@@ -180,7 +181,7 @@ if ($autostart) {
     try { $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch {}
     if ($interactive) {
       try {
-        $answer = Read-Host 'Show the ailter icon in the notification area (system tray)? [y/N]'
+        $answer = Read-Host 'Show the AIlter icon in the notification area (system tray)? [y/N]'
         $tray = ($answer -match '^\s*(y|yes|д|да)\s*$')
       } catch {}
     } else {
@@ -194,4 +195,18 @@ if ($autostart) {
     if (Get-ReplaceConfig (-not $hadTray)) { $installArgs += '-replace-config' }   # an upgrade does not ask again
     & $exe @installArgs
   }
+}
+
+# Start menu shortcut to the tray (per user, no arguments: the tray finds the config and the status port itself).
+# Created again on every run, so an update or a moved install folder fixes it.
+if ((Test-Path $trayExe) -and $env:AILTER_START_MENU -ne '0') {
+  try {
+    $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'AIlter.lnk'
+    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $sc.TargetPath = $trayExe
+    $sc.WorkingDirectory = $dir
+    $sc.Description = 'AIlter tray icon'
+    $sc.Save()
+    Write-Host "Start menu shortcut: $lnk"
+  } catch { Write-Host "warning: cannot create the Start menu shortcut: $($_.Exception.Message)" }
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/dv-proj/ailter/internal/filter"
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
 
@@ -165,7 +166,7 @@ func TestBlock(t *testing.T) {
 		t.Fatal(err, body)
 	}
 	if got.Type != "error" || got.Error.Type != "ailter_blocked" || len(got.Error.Entities) != 1 || got.Error.Entities[0] != "token" ||
-		got.Error.Message != "ailter: request blocked: token at messages[1].content[0].text" {
+		got.Error.Message != vocab.ProductName+": request blocked: token at messages[1].content[0].text" {
 		t.Errorf("body %s", body)
 	}
 	if len(e.upstreamBodies()) != 0 {
@@ -405,7 +406,8 @@ func TestAuditEndToEnd(t *testing.T) {
 		t.Errorf("fp after restart: %+v", recs)
 	}
 	raw := readFile(t, path)
-	for _, v := range []string{"916", "123-45-67", "+7"} {
+	// "916 1" has a space, so it cannot match a part of a hex fingerprint by chance
+	for _, v := range []string{"916 1", "123-45-67", "+7"} {
 		if strings.Contains(raw, v) {
 			t.Errorf("audit file contains %q:\n%s", v, raw)
 		}
@@ -454,5 +456,22 @@ func TestBindKillSwitch(t *testing.T) {
 	}
 	if n := len(e.upstreamBodies()); n != 0 {
 		t.Errorf("upstream got %d requests", n)
+	}
+}
+
+func TestToolDefinitionsIntactEndToEnd(t *testing.T) {
+	const tools = `"tools":[{"name":"Bash","description":"timeout default 120000, max 600000","input_schema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}}]`
+	e := newEnv(t, setup{respond: func(w http.ResponseWriter, _ string) {
+		w.Header().Set(hdrContentType, mimeJSON)
+		_, _ = w.Write([]byte(`{"text":"got [EMAIL_1]"}`))
+	}})
+	in := `{"model":"m","messages":[{"role":"user","content":"mail user@hots.com INN 6697769752"}],` + tools + `}`
+	_, body := e.post(pathMessages, mimeJSON, in)
+	got := e.upstreamBodies()
+	if len(got) != 1 || !strings.Contains(got[0], tools) || strings.Contains(got[0], "user@hots.com") {
+		t.Errorf(fmtUpstreamGot, got)
+	}
+	if strings.TrimSpace(body) != `{"text":"got user@hots.com"}` {
+		t.Errorf("body: %s", body)
 	}
 }

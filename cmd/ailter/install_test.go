@@ -54,7 +54,7 @@ func TestCheckPathAndDefaults(t *testing.T) {
 	if checkPath(`C:\a"b`) == nil || checkPath(`C:\a b`) != nil {
 		t.Error("checkPath")
 	}
-	env := map[string]string{"APPDATA": `/r`, "LOCALAPPDATA": `/l`}
+	env := map[string]string{envAppData: `/r`, "LOCALAPPDATA": `/l`}
 	c, l, err := defaultPaths(func(k string) string { return env[k] })
 	if err != nil || c != `/r\ailter\config.jsonc` || l != filepath.Join("/l", appName, logFileName) {
 		t.Errorf("%q %q %v", c, l, err)

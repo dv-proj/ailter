@@ -40,6 +40,8 @@ type walker struct {
 	baseKey string // nearest key for top-level values of embedded JSON
 	depth   int
 	numbers bool // also scan long integers (the value is replaced by a string)
+	// skipTools leaves the values of the top-level toolDefKeys untouched.
+	skipTools bool
 	// skipValue, if set, lets a read-only pass ignore a value without decoding it.
 	skipValue func(raw []byte, escaped bool) bool
 }
@@ -141,6 +143,9 @@ func (w *walker) run() []byte {
 				last = j
 			}
 			i = j
+			if isKey && w.skipTools && len(w.stack) == 1 && toolDefKeySet[str] {
+				i = skipJSONValue(body, j)
+			}
 			continue
 		case '{', '[':
 			if n := len(w.stack); n > 0 && w.stack[n-1].arr && w.stack[n-1].needVal {
@@ -202,6 +207,44 @@ func (w *walker) run() []byte {
 		return body
 	}
 	return append(out, body[last:]...)
+}
+
+// skipJSONValue returns the index just after the value that follows the key
+// ending at i (the colon and spaces are skipped). The input is valid JSON.
+func skipJSONValue(body []byte, i int) int {
+	for i < len(body) && (body[i] == ':' || body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r') {
+		i++
+	}
+	depth, inStr := 0, false
+	for ; i < len(body); i++ {
+		c := body[i]
+		switch {
+		case inStr:
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				inStr = false
+				if depth == 0 {
+					return i + 1
+				}
+			}
+		case c == '"':
+			inStr = true
+		case c == '{' || c == '[':
+			depth++
+		case c == '}' || c == ']':
+			if depth == 0 {
+				return i
+			}
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		case depth == 0 && (c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r'):
+			return i
+		}
+	}
+	return i
 }
 
 func isNumberByte(c byte) bool {
@@ -327,7 +370,7 @@ func (s *Session) RedactJSON(body []byte) []byte {
 	}
 	// Pass 1: reserve placeholder-shaped text typed by the user.
 	first := s.e.ph.first
-	(&walker{body: body,
+	(&walker{body: body, skipTools: true,
 		skipValue: func(raw []byte, escaped bool) bool { return !escaped && bytes.IndexByte(raw, first) < 0 },
 		fn: func(l *lit) (string, bool) {
 			if !opaqueKeys[l.Key] {
@@ -339,7 +382,7 @@ func (s *Session) RedactJSON(body []byte) []byte {
 }
 
 func (s *Session) walkJSON(data []byte, base, baseKey string, depth int) []byte {
-	w := &walker{body: data, base: base, baseKey: baseKey, depth: depth, numbers: true}
+	w := &walker{body: data, base: base, baseKey: baseKey, depth: depth, numbers: true, skipTools: depth == 0}
 	w.fn = func(l *lit) (string, bool) { return s.redactLit(l, w) }
 	return w.run()
 }

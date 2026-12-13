@@ -24,9 +24,9 @@
 
 [Setup]
 AppId={{B7306BE3-E46C-4A55-83B9-F6855BF1C407}
-AppName=ailter
+AppName=AIlter
 AppVersion={#AppVersion}
-AppPublisher=ailter
+AppPublisher=AIlter
 AppPublisherURL=https://github.com/dv-proj/ailter
 DefaultDirName={autopf}\ailter
 DisableProgramGroupPage=yes
@@ -47,14 +47,19 @@ ArchitecturesInstallIn64BitMode=x64os
 #endif
 
 [Tasks]
-Name: "addtopath"; Description: "Add ailter to the user PATH"
-Name: "autostart"; Description: "Start ailter at logon, with the notification area icon (Task Scheduler tasks, runs 'ailter install -now')"; Flags: unchecked
+Name: "addtopath"; Description: "Add AIlter to the user PATH"
+Name: "startmenu"; Description: "Add the AIlter tray icon to the Start menu"
+Name: "autostart"; Description: "Start AIlter at logon, with the notification area icon (Task Scheduler tasks, runs 'ailter install -now')"; Flags: unchecked
 Name: "replaceconfig"; Description: "Replace the existing config with the starter config (one entry per AI provider); the old file is kept with a date suffix"; Flags: unchecked; Check: ConfigExists
-Name: "tray"; Description: "Show the ailter icon in the notification area at logon (without starting ailter; not needed when the task above is ticked)"; Flags: unchecked
+Name: "tray"; Description: "Show the AIlter icon in the notification area at logon (without starting AIlter; not needed when the task above is ticked)"; Flags: unchecked
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ailter.exe"; Flags: ignoreversion
 Source: "{#SourceTrayExe}"; DestDir: "{app}"; DestName: "ailter-tray.exe"; Flags: ignoreversion
+
+[Icons]
+; No arguments: the tray finds the config and the status port by itself (default config path, AILTER_CONFIG)
+Name: "{autoprograms}\AIlter"; Filename: "{app}\ailter-tray.exe"; Tasks: startmenu
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
@@ -109,8 +114,8 @@ begin
   if ParsePort(Trim(ExpandConstant('{param:STATUSPORT|}')), Port) then
     Initial := IntToStr(Port);
   StatusPortPage := CreateInputQueryPage(wpSelectTasks, 'Status port',
-    'Port of the ailter status monitor',
-    'The tray icon shows the ailter status read from this local port (127.0.0.1). It is written to a new config file as status_listen; an existing config is not changed.');
+    'Port of the AIlter status monitor',
+    'The tray icon shows the AIlter status read from this local port (127.0.0.1). It is written to a new config file as status_listen; an existing config is not changed.');
   StatusPortPage.Add('Status port (1-65535):', False);
   StatusPortPage.Values[0] := Initial;
 end;
@@ -152,7 +157,7 @@ begin
   Result := FileExists(ExpandConstant('{userappdata}\ailter\config.jsonc'));
 end;
 
-// " -replace-config" when the task is ticked: ailter renames the old config (date suffix) and writes the starter one.
+// " -replace-config" when the task is ticked: AIlter renames the old config (date suffix) and writes the starter one.
 function ReplaceFlag(Param: string): string;
 begin
   if WizardIsTaskSelected('replaceconfig') then
@@ -172,7 +177,7 @@ begin
 end;
 
 // An upgrade over a running copy: stop the logon tasks first so ailter.exe and ailter-tray.exe are not locked.
-// Re-tick "Start ailter at logon" (or the tray task) to register them again afterwards.
+// Re-tick "Start AIlter at logon" (or the tray task) to register them again afterwards.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Exe: string;

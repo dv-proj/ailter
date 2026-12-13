@@ -233,3 +233,30 @@ func splitWords(key string) []string {
 // opaqueKeys hold data that must go back to upstream byte-for-byte: neither
 // redacted nor restored (signed thinking blocks).
 var opaqueKeys = map[string]bool{"thinking": true, "signature": true}
+
+// toolDefKey is a top-level request key that holds tool definitions.
+type toolDefKey string
+
+// Top-level keys with tool definitions. Their schemas are code, not user data:
+// redacting a "$schema" date or a number in a description makes the provider
+// reject the request. Tool call arguments and results sit in messages and stay
+// scanned. Gemini nests function_declarations inside tools, so it is covered.
+const (
+	keyTools                toolDefKey = "tools"                 // Anthropic, OpenAI Chat and Responses, Gemini
+	keyFunctions            toolDefKey = "functions"             // OpenAI legacy
+	keyFunctionDeclarations toolDefKey = "function_declarations" // Gemini
+	keyFunctionDeclsCamel   toolDefKey = "functionDeclarations"  // Gemini, camelCase
+)
+
+// ToolDefKeys is the one table of the skipped keys; the docs are checked against it.
+func ToolDefKeys() []string {
+	return []string{string(keyTools), string(keyFunctions), string(keyFunctionDeclarations), string(keyFunctionDeclsCamel)}
+}
+
+var toolDefKeySet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, k := range ToolDefKeys() {
+		m[k] = true
+	}
+	return m
+}()

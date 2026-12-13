@@ -1,4 +1,4 @@
-# ailter: sensitive-data filtering specification
+# AIlter: sensitive-data filtering specification
 
 Status: describes the implemented design (`cmd/ailter`, `internal/*`). The manual (docs/MANUAL.md) is the user guide; this spec is the reference for behaviour, fields and defaults. Sections 2, 14 and 15 are kept as history.
 
@@ -34,7 +34,7 @@ The "Now" column describes the code before this work.
 ## 3. Architecture
 
 ```
-cmd/ailter        flags, env, subcommands (serve | scan | check-config | init | install | uninstall | status | reload | version | help)
+cmd/ailter        flags, env, subcommands (serve | scan | check-config | init | install | uninstall | status | reload | stop | version | help)
 internal/config      load, defaults, validation, effective config dump        (new)
 internal/filter      engine, resolution, sessions, JSON walker, restorer, cache
 internal/modules     built-in entities + custom-entity builder + exclusions
@@ -42,12 +42,12 @@ internal/audit       JSONL audit writer, value fingerprints                   (n
 internal/proxy       HTTP handling, fail-closed wrapper, error responses, health
 internal/logfile     append-only log file writer (mode 0600) with size-based rotation
 internal/netx        outbound HTTP transport: proxy, interface/IP bind, extra CA file
-internal/status      status port handler: /_ailter/health, /_ailter/status (JSON) and POST /_ailter/reload
+internal/status      status port handler: /_ailter/health, /_ailter/status (JSON), POST /_ailter/reload and POST /_ailter/shutdown
 internal/wire        contract of the status port (paths, health body, JSON documents) shared by the proxy and the tray
 internal/mode        run mode type (enforce | dry_run)
 internal/platform    operating system names (typed GOOS)
 internal/vocab       command line vocabulary: program, command, flag and environment variable names, log keys
-internal/tray        tray logic: status polling, menu/tooltip text, icons, headless check, single instance
+internal/tray        tray logic: status polling, menu/tooltip text, launch plan, icons, headless check, single instance
 cmd/ailter-tray      separate tray program (fyne.io/systray; Windows and Linux builds only; windowsgui on Windows)
 ```
 
@@ -94,7 +94,7 @@ The starter config and its `exclude` examples are generated from the catalogue. 
 ## 4. Configuration
 
 ### 4.1 Sources and precedence
-Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.jsonc` on Windows, `$XDG_CONFIG_HOME/ailter/config.jsonc` or `~/.config/ailter/config.jsonc` elsewhere); without any file, the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config. The file may contain `//` and `/* */` comments (stripped before decoding, line numbers preserved); trailing commas are errors.
+Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.jsonc` on Windows, `$XDG_CONFIG_HOME/ailter/config.jsonc` or `~/.config/ailter/config.jsonc` elsewhere); a bare start (no arguments, or `serve` alone) with no `AILTER_CONFIG` and no per-user file first creates it with the starter content (as `init`, no `log.path`, status port off), prints one line to stderr and runs it; creation failure is a warning and the run goes on without a file. Without any file (a start with flags, `-config`, or `AILTER_CONFIG`), the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config. The file may contain `//` and `/* */` comments (stripped before decoding, line numbers preserved); trailing commas before `}` or `]` are allowed.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -115,7 +115,8 @@ Named configs. The file is an object of named configs (top-level key = name, val
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `listen` | string | `127.0.0.1:8787` | host must be loopback (`127.0.0.0/8`, `::1`, `localhost`) unless `allow_remote` |
-| `status_listen` | string | `off` | process-wide status port (section 12.1); off unless set (installers suggest `127.0.0.1:8786`); `off` is also accepted; loopback `host:port` only, different from every `listen`; all configs that set it must agree. When another ailter already answers on the address, `serve` exits with code 1; any other bind failure is a warning and the proxy still starts |
+| `status_listen` | string | `off` | process-wide status port (section 12.1); off unless set (installers suggest `127.0.0.1:8786`); `off` is also accepted; loopback `host:port` only, different from every `listen`; all configs that set it must agree. When another AIlter already answers on the address, `serve` exits with code 1; any other bind failure is a warning and the proxy still starts |
+| `status_shutdown` | bool | `true` | process-wide: whether `POST /_ailter/shutdown` and `ailter stop` may stop the process (section 12.3); `false` makes the endpoint answer 403; all configs that set it must agree (like `status_listen`); restart-only; no flag or environment variable |
 | `allow_remote` | bool | `false` | an open proxy on a LAN would let others use the client's API key |
 | `upstream` | string (URL) | `https://api.z.ai` | needs a scheme and a host; plain `http` to a non-loopback host logs a warning |
 | `mode` | `enforce`\|`dry_run` | `enforce` | section 9 |
@@ -280,6 +281,7 @@ Known formats are not subject to these checks.
 - Object keys are scanned and redacted like values, but rules always match on the **original** key.
 
 ### 6.2 Rules applied to each string value, in order
+0. **Tool definitions**: the values of the top-level keys `tools` (Anthropic, OpenAI Chat and Responses, Gemini), `functions` (OpenAI legacy), `function_declarations` and `functionDeclarations` (Gemini) are skipped as a whole: not scanned, not rewritten, not counted. Schemas are code: redacting the date in `"$schema": ".../draft/2020-12/schema"` or a number in a description made the provider answer 400 "JSON schema is invalid". The table is `filter.ToolDefKeys()`. It applies to the request top level only. Messages, `system`, prompts, `tool_use` inputs and tool results (user data) are scanned as before.
 1. **Skip key**: the nearest key is in `json.skip_keys`. Default: `model`, `role`, `type`, `id`, `tool_use_id`, `tool_call_id`, `media_type`, `stop_reason`, `signature`, `thinking`. IDs must match between `tool_use` and `tool_result`. `thinking` and `signature` are **opaque**: redacting a signed thinking block makes upstream reject it, and its text was produced from already-redacted input. `skip_keys` name protocol fields, so they apply only at the top level structure of the request, not in JSON embedded in strings (depth > 0); opaque keys apply at any depth.
 2. **Secret key** (checked before the binary skip): the key matches by the suffix rule (lower-cased with `_`/`-` removed, ends with a secret name) or by the word-split rule (the key split at `_`, `-`, `.`, spaces and camelCase holds the secret name as whole words, followed only by qualifiers such as `key`, `value`, `data`, `access`, `pem`, `base64`; so `aws_secret_access_key` matches and `token_count` does not). Default names: `password`, `passwd`, `pwd`, `secret`, `apikey`, `accesstoken`, `refreshtoken`, `privatekey`, `accesskey`, `signingkey`, `authorization`, `token`, `credentials`. The whole value (length ≥ `key_min_len`, not already a placeholder) becomes a `token` candidate with prio 90, even when it looks like base64. The string is still scanned for other entities, but those lose the overlap.
 3. **Binary**: skip a string that starts with `data:<mime>;base64,` (rest of the string), or one of ≥ `skip_base64_min` bytes made only of `[A-Za-z0-9+/=\r\n]` (images, documents, `redacted_thinking.data`). Exception: if the first bytes of such a blob decode to a `-----BEGIN` PEM header, the whole blob is redacted (for example as `[PRIVATE_KEY_n]`).
@@ -308,7 +310,7 @@ Request side is always fail-closed, with **no `fail_open` option**: the tool exi
 
 Error body (both Anthropic and OpenAI clients read `error.message`), with header `X-Ailter: blocked|error`:
 ```json
-{"type":"error","error":{"type":"ailter_blocked","message":"ailter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
+{"type":"error","error":{"type":"ailter_blocked","message":"AIlter: request blocked: token at messages[3].content[0].text","entities":["token"]}}
 ```
 Status codes: 400 the request body cannot be read (`cannot read the request body`), 403 blocked, 413 too large, 415 encoding/binary/multipart, 503 scan timeout, 500 internal (`type` is `ailter_error`). Messages contain entity names and JSON paths, **never values**.
 
@@ -342,7 +344,8 @@ ailter init [-config f] [-log f] [-status-port N] [-replace-config]   # create t
 ailter install [-config f] [-log f] [-now] [-tray-only] [-status-port N] [-replace-config]    # Windows: run at logon via Task Scheduler (tasks ailter and ailter-tray)
 ailter uninstall
 ailter status [-config f]                                  # health check of every config
-ailter reload [-config f] [-status addr]                   # apply the config file to the running ailter (section 12.2)
+ailter reload [-config f] [-status addr]                   # apply the config file to the running AIlter (section 12.2)
+ailter stop [-config f] [-status addr]                     # stop the running AIlter (section 12.3)
 ailter version                                             # also -version
 ailter help                                                # also -h, --help; exits 0
 ```
@@ -353,21 +356,27 @@ ailter help                                                # also -h, --help; ex
 ### 12.1 Status port and tray
 
 One status listener per `serve` process (all configs share it), present only when `status_listen` is set. `GET /_ailter/health` returns `{"status":"ok"}`. `GET /_ailter/status` returns JSON:
-`{"version","pid","started","uptime_s","configs":[{"name","listen","upstream","mode","requests","redacted","blocked","errors","last_request"}]}`. The `upstream` userinfo is masked. Unknown path: 404; other method: 405 with `Allow: GET`. The per-proxy `/_ailter/health` stays.
+`{"version","pid","host","started","uptime_s","shutdown_allowed","config_loaded_at","last_error","configs":[{"name","listen","upstream","mode","requests","redacted","blocked","errors","last_request"}]}`. The `upstream` userinfo is masked. `host` is `os.Hostname()` read once at start (empty when it fails); the tray header reads "AIlter <version> on <host>: running ..." and the tooltip "AIlter on <host>: ..." when it is set, and `ailter status` prints `host: <name>`. `status_listen` stays loopback-only, so watching an AIlter on another machine needs a tunnel or port forward (`ssh -L`, WSL localhost forwarding) and `-status` in the tray. `shutdown_allowed` is the `status_shutdown` setting. `config_loaded_at` (RFC3339, UTC) is when the config was last loaded successfully: the start time, then every successful reload. `last_error` is the error text of the last refused reload (the 400 case of 12.2) and is omitted when the last load worked; a refused reload keeps `config_loaded_at`, a successful one clears `last_error`. The tray shows a disabled menu line "Config loaded HH:MM:SS" (local time, with the date when it is not today) and, only when `last_error` is set, "Last error: <text>" (one line, up to 100 characters; the tooltip has the longer text). `ailter status` prints the same two lines when the status port answers. Unknown path: 404; other method: 405 with `Allow: GET` (the POST paths of 12.2 and 12.3 answer 405 with `Allow: POST` to other methods). The per-proxy `/_ailter/health` stays.
 
 Counters are per config, atomic, kept in memory and reset on restart; they never hold request content. `requests`: requests with a body that went through scanning (including rejected ones); `redacted`: values replaced in forwarded requests (not counted in `dry_run`); `blocked`: requests rejected with 403 by a `block` action; `errors`: requests rejected by scanning (415, 413, 500, 503) or failed towards the upstream (502; a client that went away is not counted); `last_request`: time of the last scanned request, empty when none.
 
-`ailter-tray` is a separate program. It takes the address from `-status`, `AILTER_STATUS_ADDR`, the config's `status_listen`, and `http://127.0.0.1:8786` only when no config is known. When the config exists and `status_listen` is off it does not poll: header "ailter: status port is off (set status_listen in the config)", grey icon, "Open config" works. Otherwise it polls the status port, shows a menu and tooltip with the counters, and switches the icon: green (running), grey (stopped, no answer), amber (running with at least one config in `dry_run`). While the proxy answers the menu has "Reload config" (POST of section 12.2; the result, for example "reloaded", "reloaded, restart needed: zai: listen" or "reload failed: <error>", is appended to the header and the tooltip for 15 seconds). Without a desktop session (headless) it exits 0. Options: `-status`, `-interval`, `-config`, `-log`, `-ailter`, `-start` (start the proxy at startup if it does not answer), `-version`, `-debug-log`.
+`ailter-tray` is a separate program. It takes the address from `-status`, `AILTER_STATUS_ADDR`, the config's `status_listen`, and `http://127.0.0.1:8786` only when no config is known. When the config exists and `status_listen` is off it does not poll: header "AIlter: status port is off (set status_listen in the config)", grey icon, "Open config" works. Otherwise it polls the status port, shows a menu and tooltip with the counters, and switches the icon: green (running), grey (stopped, no answer), amber (running with at least one config in `dry_run`). While the proxy answers the menu has "Stop AIlter" when its status body says `shutdown_allowed` (POST of section 12.3; the note is "stop requested", "stop is disabled in the config (status_shutdown)" on 403, or "stop failed: <error>"; no confirmation), and "Reload config" (POST of section 12.2; the result, for example "reloaded", "reloaded, restart needed: zai: listen" or "reload failed: <error>", is appended to the header and the tooltip for 15 seconds). While it does not answer (and the status port is on) the menu has "Launch AIlter": it runs the first working step of `tray.LaunchPlan`, the background service (`systemctl --user start ailter`, `schtasks /Run /TN ailter`, `launchctl kickstart gui/<uid>/<launchd label>`), then `<ailter> serve [-config f]` detached without a console window; a failure is shown as "launch failed: <error>". Without a desktop session (headless) it exits 0. Options: `-status`, `-interval`, `-config`, `-log`, `-ailter`, `-start` (launch AIlter at startup if it does not answer), `-version`, `-debug-log`.
 
 ### 12.2 Reload
 
 `POST /_ailter/reload` on the status port, and `ailter reload [-config f] [-status addr]` which sends it (address: `-status`, else `status_listen` of the config found by the usual rules; status port off: exit 2 with a message). The process re-reads the config file it started with (the path is fixed at start), with the same flags and environment, through the same loader as at start (`config.LoadAll`: named configs, `_default`, flag > environment > file). Nothing is applied unless the whole file is valid, and every running config can build its engine and network setup: otherwise the old configs stay and the answer is `400 {"error": "<text of the config error>"}` (the text is the one `serve -check` prints; it names the field and never contains request content).
 
-Applied, for every running config that is still in the file: the engine and the per-request settings, that is `allow`, `exclude`, `modules`, `custom`, `json`, `placeholder`, `cache_mb`, `mode`, `restore`, `max_body_mb`, `scan_timeout_ms`. The proxy keeps them in one immutable value behind an atomic pointer; a request reads it once, so it is filtered wholly by the old or wholly by the new rules, and no lock is taken on the request path. Counters, audit and log files, listeners and transports are not touched.
+Applied, for every running config that is still in the file: the engine and the per-request settings, that is `allow`, `exclude`, `modules`, `custom`, `json`, `placeholder`, `cache_mb`, `mode`, `restore`, `max_body_mb`, `scan_timeout_ms`, and the outbound `network.*` (`proxy`, `bind`, `ca_file`, `dial_timeout_ms`: a new transport is built, swapped in atomically and the old one closes its idle connections; requests in flight finish on the old one; a `network` block that cannot be built refuses the whole reload). The proxy keeps them in one immutable value behind an atomic pointer; a request reads it once, so it is filtered wholly by the old or wholly by the new rules, and no lock is taken on the request path. Counters, audit and log files and listeners are not touched.
 
-Not applied (reported as "restart needed", compared with what runs, so a second reload reports the same): `listen`, `upstream`, `network.*`, `log.*`, `audit.*` (per config, as key paths), `status_listen` (once, process-wide, empty `config`), and the set of configs (`config added`, `config removed`; a removed config keeps running). `TestReloadClassification` makes every top-level setting either applied or listed in `config.restartSettings`.
+Not applied (reported as "restart needed", compared with what runs, so a second reload reports the same): `listen`, `upstream`, `log.*`, `audit.*` (per config, as key paths), `status_listen` and `status_shutdown` (once each, process-wide, empty `config`), and the set of configs (`config added`, `config removed`; a removed config keeps running). `TestReloadClassification` makes every top-level setting either applied or listed in `config.restartSettings`.
 
 Answer `200`: `{"applied":["zai"],"restart_needed":[{"config":"zai","fields":["listen","log.level"]},{"config":"","fields":["status_listen"]}]}` (both arrays are always present). The request must have `Content-Type: application/json` (otherwise 415) and no `Origin` header (otherwise 403), so a web page cannot trigger it; other methods on the path: 405 with `Allow: POST`; without a reload hook (never in `serve`) the path is 404. Reloads are serialized. Exit codes of the command: 0 applied (also with restart-needed entries), 2 refused by the process, invalid local config or status port off, 1 no answer. There is no SIGHUP.
+
+### 12.3 Stop
+
+`POST /_ailter/shutdown` on the status port, and `ailter stop [-config f] [-status addr]` which sends it (address as for `ailter reload`). The request has the same guards as reload: other methods 405 with `Allow: POST`, no `Origin` header (403), `Content-Type: application/json` (415). With `status_shutdown` false the answer is `403 {"error": ...}` and nothing stops; the hook is never called. Otherwise the answer is `202 {"status":"stopping"}`, written and flushed first; then the serve context is cancelled, the same path as SIGINT/SIGTERM: the status listener is shut down gracefully (the 202 reaches the caller), then every proxy listener, and the process exits 0. Without a shutdown hook (never in `serve`) the path is 404. Exit codes of the command: 0 accepted, 2 refused (403) or invalid local config or status port off, 1 no answer. There is no flag or environment variable for `status_shutdown`.
+
+Service managers treat exit code 0 as a deliberate stop: Task Scheduler (`RestartOnFailure`), systemd (`Restart=on-failure`) and the launchd agent written by `install.sh` (`KeepAlive` with `SuccessfulExit` false) do not restart it; a crash (non-zero exit) is still restarted.
 
 Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter/config.jsonc`, then point the agent at `http://127.0.0.1:8787/api/anthropic`.
 
@@ -418,8 +427,9 @@ Proxy
 32b. `status_listen` validation: a non-loopback host, a missing port, or a value equal to some `listen` → exit 2 naming the field; `off` disables the listener; two configs with different `status_listen` → exit 2.
 32c. A status port held by another program logs a warning and the proxy still starts and serves requests.
 32d. Counters: a redacted request raises `requests` and `redacted`; a blocked one raises `blocked`; a 415 or an upstream failure raises `errors`; `dry_run` does not raise `redacted`; counters start at 0 after a restart.
-32e. No `status_listen`: no status port (`-explain` shows `status_listen = off`). A second `serve` whose status address already answers `/_ailter/health` → exit 1, message "another ailter is already running".
-32f. `POST /_ailter/reload` after the config file changed an `allow` entry: the next request uses it, counters keep counting; an invalid file → 400 with the error, the old rules stay; a changed `listen`, `upstream`, `log`, `audit`, `network`, `status_listen`, an added or removed config → listed in `restart_needed`, the running listeners unchanged; no `Content-Type: application/json` → 415; an `Origin` header → 403; `GET` → 405 with `Allow: POST`. `ailter reload` exits 0 / 2 / 1 as in 12.2. Swapping the engine under concurrent requests is race-free (`go test -race`).
+32e. No `status_listen`: no status port (`-explain` shows `status_listen = off`). A second `serve` whose status address already answers `/_ailter/health` → exit 1, message "another AIlter is already running".
+32f. `POST /_ailter/reload` after the config file changed an `allow` entry: the next request uses it, counters keep counting; an invalid file → 400 with the error, the old rules stay; a changed `listen`, `upstream`, `log`, `audit`, `status_listen`, an added or removed config → listed in `restart_needed`, the running listeners unchanged; no `Content-Type: application/json` → 415; an `Origin` header → 403; `GET` → 405 with `Allow: POST`. `ailter reload` exits 0 / 2 / 1 as in 12.2. Swapping the engine under concurrent requests is race-free (`go test -race`).
+32g. `POST /_ailter/shutdown` (JSON, no `Origin`) → 202, then `serve` exits 0 and both listeners are closed; with `status_shutdown: false` → 403, the process keeps running and `GET /_ailter/status` shows `shutdown_allowed: false`; no `Content-Type: application/json` → 415; an `Origin` header → 403; `GET` → 405 with `Allow: POST`. `ailter stop` exits 0 / 2 / 1 as in 12.3; two configs with different `status_shutdown` → exit 2.
 
 Restore
 33. Existing restore tests pass. A placeholder split over 3 SSE deltas is restored. A `thinking_delta` placeholder is **not** restored.
