@@ -22,8 +22,17 @@ const RequestTimeout = 2 * time.Second
 type Client struct {
 	// Base is the status server address, e.g. http://127.0.0.1:8786.
 	Base string
-	// HTTP is the client to use; nil means a client with RequestTimeout.
+	// HTTP is the client to use; nil means a default client, bounded by the
+	// request context of every call.
 	HTTP *http.Client
+}
+
+// client returns the HTTP client to use: the injected one, or a fresh default.
+func (c *Client) client() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{}
 }
 
 // maxBody caps the status body read from the server.
@@ -32,10 +41,7 @@ const maxBody = 1 << 20
 // Fetch asks the proxy for its status. Any error (no answer, non-200,
 // malformed JSON) means the caller should treat the proxy as stopped.
 func (c *Client) Fetch(ctx context.Context) (*wire.Status, error) {
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: RequestTimeout}
-	}
+	hc := c.client()
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.Base, "/")+wire.StatusPath, nil)
@@ -73,10 +79,7 @@ func (e *ReloadError) Error() string { return e.Msg }
 
 // post sends an empty JSON POST to path and returns the status code and body.
 func (c *Client) post(ctx context.Context, path string, timeout time.Duration) (int, []byte, error) {
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{}
-	}
+	hc := c.client()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+path, nil)

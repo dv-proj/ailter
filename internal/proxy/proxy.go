@@ -204,11 +204,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		o.Log.Warn("request rejected", vocab.LogReq, id, vocab.LogMethod, r.Method, vocab.LogPath, r.URL.Path,
 			vocab.LogOutcome, audit.OutcomeError, vocab.LogStatus, status, vocab.LogReason, msg, vocab.LogScanMS, time.Since(start).Milliseconds())
+		var sess *filter.Session // nil when the scan failed before building one
 		if res != nil {
-			writeAudit(&o, id, r, audit.OutcomeError, len(raw), start, res.sess)
-		} else {
-			writeAudit(&o, id, r, audit.OutcomeError, len(raw), start, nil)
+			sess = res.sess
 		}
+		writeAudit(&o, id, r, audit.OutcomeError, len(raw), start, sess)
 		writeError(w, status, ErrorKindError, vocab.ProductName+": "+msg, nil)
 		return
 	}
