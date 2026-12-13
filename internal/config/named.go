@@ -85,6 +85,55 @@ func merge(dst, src map[string]any) {
 	}
 }
 
+// docItem is one top-level entry of a config file: the config's own section
+// (key) and the shared "_default" section it merges over (def, nil without one).
+type docItem struct {
+	name     string
+	key, def map[string]any
+}
+
+// readDoc reads the document at path: every top-level key must name a config
+// object or be "_default", and the configs come back sorted by name.
+func readDoc(path string) ([]docItem, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf(errConfigFmt, err)
+	}
+	b, cerr := stripComments(b) // the file may carry // and /* */ comments
+	if cerr != nil {
+		return nil, fmt.Errorf("config: %v (file %s)", cerr, path)
+	}
+	top, perr := parseObject(b)
+	if perr != nil {
+		return nil, fmt.Errorf("config: %v (file %s)", perr, path)
+	}
+	var def map[string]any
+	names := make([]string, 0, len(top))
+	for k, v := range top {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("config: %q must be an object (file %s)", k, path)
+		}
+		if k == DefaultsKey {
+			def = m
+			continue
+		}
+		if !nameRe.MatchString(k) {
+			return nil, fmt.Errorf("config: name %q must match %s (file %s)", k, nameRe, path)
+		}
+		names = append(names, k)
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("config: no configs defined, only %q (file %s)", DefaultsKey, path)
+	}
+	sort.Strings(names)
+	items := make([]docItem, 0, len(names))
+	for _, n := range names {
+		items = append(items, docItem{name: n, key: top[n].(map[string]any), def: def})
+	}
+	return items, nil
+}
+
 // LoadAll applies defaults, the config file (named configs), the environment
 // and the flags, and returns every selected config, validated. Each top-level
 // key of the file is a config; "_default" holds values shared by all of them.
@@ -94,56 +143,20 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 		getenv = os.Getenv
 	}
 	path := ResolvePath(o.Config, getenv)
-	type item struct {
-		name     string
-		key, def map[string]any
-	}
-	var items []item
+	var items []docItem
 	named := false
 	if path == "" {
-		items = []item{{name: LegacyName}}
+		items = []docItem{{name: LegacyName}}
 	} else {
-		b, err := os.ReadFile(path)
+		var err error
+		items, err = readDoc(path)
 		if err != nil {
-			return nil, fmt.Errorf(errConfigFmt, err)
+			return nil, err
 		}
-		b, cerr := stripComments(b) // the file may carry // and /* */ comments
-		if cerr != nil {
-			return nil, fmt.Errorf("config: %v (file %s)", cerr, path)
-		}
-		top, perr := parseObject(b)
-		if perr != nil {
-			return nil, fmt.Errorf("config: %v (file %s)", perr, path)
-		}
-		{
-			named = true
-			var def map[string]any
-			names := make([]string, 0, len(top))
-			for k, v := range top {
-				m, ok := v.(map[string]any)
-				if !ok {
-					return nil, fmt.Errorf("config: %q must be an object (file %s)", k, path)
-				}
-				if k == DefaultsKey {
-					def = m
-					continue
-				}
-				if !nameRe.MatchString(k) {
-					return nil, fmt.Errorf("config: name %q must match %s (file %s)", k, nameRe, path)
-				}
-				names = append(names, k)
-			}
-			if len(names) == 0 {
-				return nil, fmt.Errorf("config: no configs defined, only %q (file %s)", DefaultsKey, path)
-			}
-			sort.Strings(names)
-			for _, n := range names {
-				items = append(items, item{name: n, key: top[n].(map[string]any), def: def})
-			}
-		}
+		named = true
 	}
 	if o.Name != "" {
-		var sel []item
+		var sel []docItem
 		for _, it := range items {
 			if it.name == o.Name {
 				sel = append(sel, it)
@@ -160,40 +173,9 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 	}
 	var out []*Config
 	for _, it := range items {
-		doc := map[string]any{}
-		if it.def != nil {
-			merge(doc, it.def)
-		}
-		merge(doc, it.key)
-		b, err := json.Marshal(doc)
+		c, err := loadOne(it, named, o, getenv)
 		if err != nil {
 			return nil, err
-		}
-		c := Default()
-		c.name, c.named, c.docKey, c.docDef = it.name, named, it.key, it.def
-		c.over = map[string]origin{}
-		fail := func(err error) error {
-			if !named {
-				return err
-			}
-			msg := strings.TrimPrefix(err.Error(), "config: ")
-			if settingNames[it.name] {
-				msg += fmt.Sprintf(" (%q is a setting name: the file must hold named configs, for example {\"default\": {...}})", it.name)
-			}
-			return fmt.Errorf("config %q: %s", it.name, msg)
-		}
-		if len(doc) > 0 {
-			if err := c.decode(b); err != nil {
-				return nil, fail(err)
-			}
-		}
-		override(c, getenv, &c.Listen, vocab.SettingListen, o.Listen, keyListen)
-		override(c, getenv, &c.StatusListen, vocab.SettingStatusListen, o.StatusListen, KeyStatusListen)
-		override(c, getenv, &c.Upstream, vocab.SettingUpstream, o.Upstream, keyUpstream)
-		override(c, getenv, &c.Mode, vocab.SettingMode, o.Mode, keyMode)
-		override(c, getenv, &c.Log.Level, vocab.SettingLogLevel, o.LogLevel, keyLogLevel)
-		if err := c.validate(); err != nil {
-			return nil, fail(err)
 		}
 		out = append(out, c)
 	}
@@ -211,6 +193,49 @@ func LoadAll(o Overrides, getenv func(string) string) ([]*Config, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// loadOne builds one config: it merges the item's section over "_default",
+// decodes the merged document with the built-in defaults, applies the
+// environment and the flags, and validates. Errors of a named config carry
+// the config name.
+func loadOne(it docItem, named bool, o Overrides, getenv func(string) string) (*Config, error) {
+	doc := map[string]any{}
+	if it.def != nil {
+		merge(doc, it.def)
+	}
+	merge(doc, it.key)
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	c := Default()
+	c.name, c.named, c.docKey, c.docDef = it.name, named, it.key, it.def
+	c.over = map[string]origin{}
+	fail := func(err error) error {
+		if !named {
+			return err
+		}
+		msg := strings.TrimPrefix(err.Error(), "config: ")
+		if settingNames[it.name] {
+			msg += fmt.Sprintf(" (%q is a setting name: the file must hold named configs, for example {\"default\": {...}})", it.name)
+		}
+		return fmt.Errorf("config %q: %s", it.name, msg)
+	}
+	if len(doc) > 0 {
+		if err := c.decode(b); err != nil {
+			return nil, fail(err)
+		}
+	}
+	override(c, getenv, &c.Listen, vocab.SettingListen, o.Listen, keyListen)
+	override(c, getenv, &c.StatusListen, vocab.SettingStatusListen, o.StatusListen, KeyStatusListen)
+	override(c, getenv, &c.Upstream, vocab.SettingUpstream, o.Upstream, keyUpstream)
+	override(c, getenv, &c.Mode, vocab.SettingMode, o.Mode, keyMode)
+	override(c, getenv, &c.Log.Level, vocab.SettingLogLevel, o.LogLevel, keyLogLevel)
+	if err := c.validate(); err != nil {
+		return nil, fail(err)
+	}
+	return c, nil
 }
 
 // override sets *dst from the environment variable and then from the flag
