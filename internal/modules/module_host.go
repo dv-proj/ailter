@@ -21,7 +21,8 @@ type hostParams struct {
 	Except []string `json:"except"`
 }
 
-var labelRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+// hostLabelRe matches one DNS label of a host entry (not a redaction label).
+var hostLabelRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
 
 type hostModule struct {
 	re     *regexp.Regexp
@@ -35,7 +36,7 @@ func parseHost(h string) (string, error) {
 	h = strings.TrimPrefix(h, "*.")
 	labels := strings.Split(h, ".")
 	for _, l := range labels {
-		if !labelRe.MatchString(l) {
+		if !hostLabelRe.MatchString(l) {
 			return "", fmt.Errorf("invalid host %q (ASCII/punycode labels only)", h)
 		}
 	}

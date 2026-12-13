@@ -124,6 +124,8 @@ func realEnv() tray.Env {
 	}
 }
 
+// fileExists has a twin, taskSet.fileExists in cmd/ailter: the two binaries
+// share no package, and one is not worth creating for a 4-line helper.
 func fileExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.Mode().IsRegular()

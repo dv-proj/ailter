@@ -59,6 +59,8 @@ func (ts taskSet) executable() (string, error) {
 	return exe, err
 }
 
+// fileExists has a twin in cmd/ailter-tray: the two binaries share no
+// package, and one is not worth creating for a 4-line helper.
 func (ts taskSet) fileExists(p string) bool {
 	if ts.exists != nil {
 		return ts.exists(p)
