@@ -1,6 +1,6 @@
 # Development style (DEV-SPEC)
 
-Rules for changing ailter. They apply to every change to the code, docs, scripts and configuration, whoever makes it. There are no separate rules for any author. The product behavior is described in [SPEC.md](SPEC.md), the user guide is [MANUAL.md](MANUAL.md).
+Rules for changing AIlter. They apply to every change to the code, docs, scripts and configuration, whoever makes it. There are no separate rules for any author. The product behavior is described in [SPEC.md](SPEC.md), the user guide is [MANUAL.md](MANUAL.md).
 
 ## 1. Code
 
