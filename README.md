@@ -44,7 +44,7 @@ irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.sh | sh
 ```
 
-Set `AILTER_AUTOSTART=1` to say yes in advance, or `AILTER_AUTOSTART=0` to never be asked. The scripts also offer the tray icon (`AILTER_TRAY=1` or `0`).
+Set `AILTER_AUTOSTART=1` to say yes in advance, or `AILTER_AUTOSTART=0` to never be asked. The scripts also offer the tray icon (`AILTER_TRAY=1` or `0`) and, separately, the status port that the tray, `ailter reload` and `ailter stop` use (on by default; `AILTER_STATUS=0` leaves it off, `AILTER_STATUS_PORT=N` picks the port).
 
 Other ways, each described in the manual:
 

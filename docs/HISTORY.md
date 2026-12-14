@@ -4,6 +4,7 @@ Key changes of ailter, newest first. Only changes that matter to users, installe
 
 ## Unreleased
 
+- The status port is now a separate installer question, independent of the tray icon: asked whenever the installer writes the starter config (also on WSL and in a plain install), default Yes, then `Status port [8786]:`. New `AILTER_STATUS` (`1`, `0`, unset) in `install.sh` and `install.ps1` next to `AILTER_STATUS_PORT`; the Inno installer has the task `statusport` (checked by default; silent `/STATUSPORT=N`, and with `/TASKS=` it must be listed). A plain install (no logon task, no tray) now creates the starter config too (`ailter init`). Before, no tray meant no `status_listen`, so a Windows tray, `ailter reload` and `ailter stop` found nothing.
 - A reload now applies the `network` block (`bind`, `proxy`, `ca_file`, `dial_timeout_ms`): a new outbound transport is swapped in, so changing `bind` no longer needs a restart. An unusable `network` block refuses the reload (400), the old one stays.
 - Fix: the `network` settings (`bind`, `proxy`, `ca_file`, `dial_timeout_ms`) were built but never given to the proxy, which dialed the upstream through the default transport; with `bind` set to a missing interface the data still went out. They now apply (a missing or down interface gives 502, as the manual says).
 - Windows: the installer (task `startmenu`, on by default) and `install.ps1` (`AILTER_START_MENU=0` skips it) add a Start menu shortcut "AIlter" that starts `ailter-tray.exe`; the uninstallers remove it.

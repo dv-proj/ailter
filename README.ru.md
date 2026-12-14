@@ -44,7 +44,7 @@ irm https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.ps1 | 
 curl -fsSL https://raw.githubusercontent.com/dv-proj/ailter/main/scripts/install.sh | sh
 ```
 
-Задайте `AILTER_AUTOSTART=1`, чтобы заранее ответить "да", или `AILTER_AUTOSTART=0`, чтобы вопрос не задавался. Скрипты также предлагают значок в трее (`AILTER_TRAY=1` или `0`).
+Задайте `AILTER_AUTOSTART=1`, чтобы заранее ответить "да", или `AILTER_AUTOSTART=0`, чтобы вопрос не задавался. Скрипты также предлагают значок в трее (`AILTER_TRAY=1` или `0`) и, отдельно, порт статуса, который используют трей, `ailter reload` и `ailter stop` (по умолчанию включён; `AILTER_STATUS=0` оставляет его выключенным, `AILTER_STATUS_PORT=N` задаёт порт).
 
 Другие способы, каждый описан в руководстве:
 

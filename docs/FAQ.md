@@ -123,3 +123,25 @@ Each request carries the system prompt and the context: CLAUDE.md, git status, t
 ```powershell
 ailter scan -show notes.md
 ```
+
+## The tray icon, "ailter reload" or "ailter stop" sees nothing, why?
+
+All three talk to AIlter through the status port, and it is off unless `status_listen` is set. It stays off when the config was created by an older installer or without the port, or when you answered No to "Switch the status port on". The tray then shows "status port is off", and `ailter reload` and `ailter stop` exit with 2.
+
+Add the key to `%APPDATA%\ailter\config.jsonc` (`~/.config/ailter/config.jsonc` on Linux and macOS), inside the existing `_default` block or as a new one:
+
+```jsonc
+"_default": { "status_listen": "127.0.0.1:8786" }
+```
+
+Restart AIlter, because a reload does not apply `status_listen`. Then check:
+
+```bash
+curl http://127.0.0.1:8786/_ailter/health
+```
+
+It must answer `200 {"status":"ok"}`. When the tray runs in Windows and AIlter in WSL2, Windows must reach the WSL2 port through localhost forwarding (see the WSL2 note in [Status port and tray icon](MANUAL.md#status-port-and-tray-icon)); check it from PowerShell:
+
+```powershell
+curl.exe -s http://127.0.0.1:8786/_ailter/health
+```
