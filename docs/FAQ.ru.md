@@ -123,3 +123,25 @@ ailter serve -name anthropic -explain
 ```powershell
 ailter scan -show notes.md
 ```
+
+## Трей, "ailter reload" или "ailter stop" ничего не видят, почему?
+
+Все три обращаются к AIlter через порт статуса, а он выключен, пока не задан `status_listen`. Он остаётся выключенным, если конфиг создан старым установщиком или без порта либо если вы ответили No на "Switch the status port on". Тогда трей показывает "status port is off", а `ailter reload` и `ailter stop` завершаются с кодом 2.
+
+Добавьте ключ в `%APPDATA%\ailter\config.jsonc` (`~/.config/ailter/config.jsonc` в Linux и macOS), внутрь существующего блока `_default` или отдельным блоком:
+
+```jsonc
+"_default": { "status_listen": "127.0.0.1:8786" }
+```
+
+Перезапустите AIlter: перезагрузка конфига `status_listen` не применяет. Затем проверьте:
+
+```bash
+curl http://127.0.0.1:8786/_ailter/health
+```
+
+Должен прийти ответ `200 {"status":"ok"}`. Если трей работает в Windows, а AIlter в WSL2, Windows должна достучаться до порта WSL2 через проброс localhost (см. примечание про WSL2 в [Порт статуса и значок в трее](MANUAL.ru.md#порт-статуса-и-значок-в-трее)); проверьте из PowerShell:
+
+```powershell
+curl.exe -s http://127.0.0.1:8786/_ailter/health
+```

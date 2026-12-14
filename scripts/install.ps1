@@ -8,9 +8,12 @@
 #   AILTER_TRAY         1: show the AIlter icon in the notification area at logon (ailter install -tray-only -now);
 #                       0: never ask, skip; unset: ask in an interactive session (default answer: no).
 #                       Only used when the logon task is not set up: "ailter install -now" registers the tray task too
-#   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon (ailter install -status-port N):
-#                       a new config gets "status_listen": "127.0.0.1:N". Answers the question in advance; unset: asked
-#                       when the tray icon is chosen in an interactive session (default 8786)
+#   AILTER_STATUS       1: switch the status port on (127.0.0.1:8786, or AILTER_STATUS_PORT); 0: never ask, leave it off;
+#                       unset: ask when the starter config is written, in an interactive session (default answer: yes,
+#                       also without the tray icon). The tray icon, "ailter reload" and "ailter stop" need it
+#   AILTER_STATUS_PORT  port (1..65535) of the status port (ailter install -status-port N, ailter init -status-port N):
+#                       a new config gets "status_listen": "127.0.0.1:N". Implies AILTER_STATUS=1 and answers the port
+#                       question in advance; unset: asked after a yes in an interactive session (default 8786)
 #   AILTER_REPLACE_CONFIG  1: if a config already exists, rename it with a date suffix and write the starter config
 #                       (one entry per AI provider; ailter install -replace-config); 0: never ask, keep it; unset: ask
 #                       in an interactive session when the logon task or the tray icon is set up for the first time
@@ -48,16 +51,22 @@ function Test-Interactive {
   try { return ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) } catch { return $false }
 }
 
-# The status port for the tray icon: the env value; else (when $ask) the answer, 3 tries, else 8786; else $null.
+# The status port: the env value; $null for "off" (AILTER_STATUS=0 or an answer "no"); else (when $ask) the
+# interactive answer (default yes, then the port with 3 tries, else 8786), without a console 8786; else $null.
 function Get-StatusPort($ask) {
+  if ($env:AILTER_STATUS -eq '0') { return $null }
   if ($envPort) { return $envPort }
   if (-not $ask) { return $null }
   $port = 8786
-  if (Test-Interactive) {
+  if ($env:AILTER_STATUS -ne '1' -and (Test-Interactive)) {
+    try {
+      $answer = Read-Host 'Switch the status port on (127.0.0.1:8786; used by the tray icon, "ailter reload" and "ailter stop")? [Y/n]'
+      if ($answer -match '^\s*(n|no|н|нет)\s*$') { return $null }
+    } catch {}
     $port = $null
     for ($i = 0; $i -lt 3 -and -not $port; $i++) {
       $answer = ''
-      try { $answer = (Read-Host 'Status port for the tray icon [8786]').Trim() } catch {}
+      try { $answer = (Read-Host 'Status port [8786]').Trim() } catch {}
       if (-not $answer) { $port = 8786 }
       elseif (Test-StatusPort $answer) { $port = [int]$answer }
       else { Write-Host "Not a port number (1..65535): $answer" }
@@ -70,6 +79,22 @@ function Get-StatusPort($ask) {
     if ($busy) { Write-Warning "port $port is already in use; pick another one in the config (status_listen)" }
   } catch {}
   return $port
+}
+
+# Config arguments for "ailter install" / "ailter init": the replace question first (an upgrade does not ask again),
+# then the status port, which is decided when the starter config is written (missing or replaced). It does not
+# depend on the tray icon. An existing config is never edited: "ailter" prints the line to add.
+function Get-ConfigArgs($askReplace) {
+  $cfg = Join-Path $env:APPDATA 'ailter\config.jsonc'
+  $replace = Get-ReplaceConfig $askReplace
+  $cfgNew = $replace -or -not (Test-Path $cfg)
+  $port = Get-StatusPort $cfgNew
+  # a kept config: no question, but a first-time setup passes the default port so "ailter" prints the line to add
+  if (-not $cfgNew -and -not $port -and $askReplace -and $env:AILTER_STATUS -ne '0') { $port = 8786 }
+  $a = @()
+  if ($port) { $a += @('-status-port', [string]$port) }
+  if ($replace) { $a += '-replace-config' }
+  return $a
 }
 
 $envPort = $null
@@ -163,15 +188,11 @@ else {
     Write-Host 'To run AIlter at logon: set AILTER_AUTOSTART=1 and run this script again, or run: ailter install -now'
   }
 }
+$configDone = $false
 if ($autostart) {
   # registers the tray task as well when ailter-tray.exe is next to ailter.exe
-  $installArgs = @('install', '-now')
-  if (Test-Path $trayExe) {
-    $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
-    if ($port) { $installArgs += @('-status-port', [string]$port) }
-  }
-  if (Get-ReplaceConfig (-not $hadTray)) { $installArgs += '-replace-config' }   # an upgrade does not ask again
-  & $exe @installArgs
+  & $exe @(@('install', '-now') + @(Get-ConfigArgs (-not $hadTray)))
+  $configDone = $true
 } elseif (Test-Path $trayExe) {
   $tray = $false
   if ($hadTray -or $env:AILTER_TRAY -eq '1') { $tray = $true }   # an upgrade keeps an existing tray task
@@ -189,12 +210,14 @@ if ($autostart) {
     }
   }
   if ($tray) {
-    $installArgs = @('install', '-tray-only', '-now')
-    $port = Get-StatusPort (-not $hadTray)   # an upgrade does not ask again
-    if ($port) { $installArgs += @('-status-port', [string]$port) }
-    if (Get-ReplaceConfig (-not $hadTray)) { $installArgs += '-replace-config' }   # an upgrade does not ask again
-    & $exe @installArgs
+    & $exe @(@('install', '-tray-only', '-now') + @(Get-ConfigArgs (-not $hadTray)))
+    $configDone = $true
   }
+}
+if (-not $configDone) {
+  # A plain install also leaves the starter config (like install.sh); an existing one is kept
+  $initArgs = @('init', '-log', (Join-Path $env:LOCALAPPDATA 'ailter\ailter.log')) + @(Get-ConfigArgs $false)
+  & $exe @initArgs
 }
 
 # Start menu shortcut to the tray (per user, no arguments: the tray finds the config and the status port itself).

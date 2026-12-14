@@ -1,5 +1,6 @@
 ; Inno Setup script for the Windows installer.
 ; Per-user install (no administrator rights), adds the folder to the user PATH,
+; optionally switches the status port on (task "statusport", on by default, independent of the tray icon),
 ; optionally registers the logon task(s) (ailter install -now: the proxy and, because ailter-tray.exe
 ; is installed next to it, the tray icon), and removes everything on uninstall.
 ; Build (see .github/workflows/release.yml):
@@ -49,6 +50,7 @@ ArchitecturesInstallIn64BitMode=x64os
 [Tasks]
 Name: "addtopath"; Description: "Add AIlter to the user PATH"
 Name: "startmenu"; Description: "Add the AIlter tray icon to the Start menu"
+Name: "statusport"; Description: "Switch the AIlter status port on (127.0.0.1, used by the tray icon, 'ailter reload' and 'ailter stop'); written to a new config, an existing config is not changed"
 Name: "autostart"; Description: "Start AIlter at logon, with the notification area icon (Task Scheduler tasks, runs 'ailter install -now')"; Flags: unchecked
 Name: "replaceconfig"; Description: "Replace the existing config with the starter config (one entry per AI provider); the old file is kept with a date suffix"; Flags: unchecked; Check: ConfigExists
 Name: "tray"; Description: "Show the AIlter icon in the notification area at logon (without starting AIlter; not needed when the task above is ticked)"; Flags: unchecked
@@ -65,11 +67,11 @@ Name: "{autoprograms}\AIlter"; Filename: "{app}\ailter-tray.exe"; Tasks: startme
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
-Filename: "{app}\ailter.exe"; Parameters: "install -now -status-port {code:StatusPort}{code:ReplaceFlag}"; Tasks: autostart; Flags: runhidden
+Filename: "{app}\ailter.exe"; Parameters: "install -now{code:StatusFlag}{code:ReplaceFlag}"; Tasks: autostart; Flags: runhidden
 ; Only the tray: "install -now" above already registers the tray task, so this is for "tray" without "autostart"
-Filename: "{app}\ailter.exe"; Parameters: "install -tray-only -now -status-port {code:StatusPort}{code:ReplaceFlag}"; Tasks: tray; Check: TrayWithoutAutostart; Flags: runhidden
-; Only the config: neither the logon task nor the tray icon is chosen
-Filename: "{app}\ailter.exe"; Parameters: "init -replace-config -log ""{localappdata}\ailter\ailter.log"""; Tasks: replaceconfig; Check: ReplaceConfigOnly; Flags: runhidden
+Filename: "{app}\ailter.exe"; Parameters: "install -tray-only -now{code:StatusFlag}{code:ReplaceFlag}"; Tasks: tray; Check: TrayWithoutAutostart; Flags: runhidden
+; Only the config: neither the logon task nor the tray icon is chosen ("init" keeps an existing config unless -replace-config)
+Filename: "{app}\ailter.exe"; Parameters: "init -log ""{localappdata}\ailter\ailter.log""{code:StatusFlag}{code:ReplaceFlag}"; Tasks: replaceconfig statusport; Check: ConfigOnly; Flags: runhidden
 
 [UninstallRun]
 Filename: "{app}\ailter.exe"; Parameters: "uninstall"; RunOnceId: "RemoveTask"; Flags: runhidden skipifdoesntexist
@@ -94,7 +96,7 @@ begin
   Result := (Port >= 1) and (Port <= 65535);
 end;
 
-// The port for ailter install: the page value, or 8786 when it is not valid (silent installs).
+// The port for ailter install and init: the page value, or 8786 when it is not valid (silent installs).
 function StatusPort(Param: string): string;
 var
   Port: Integer;
@@ -115,7 +117,7 @@ begin
     Initial := IntToStr(Port);
   StatusPortPage := CreateInputQueryPage(wpSelectTasks, 'Status port',
     'Port of the AIlter status monitor',
-    'The tray icon shows the AIlter status read from this local port (127.0.0.1). It is written to a new config file as status_listen; an existing config is not changed.');
+    'The tray icon, "ailter reload" and "ailter stop" reach AIlter through this local port (127.0.0.1). It is written to a new config file as status_listen; an existing config is not changed.');
   StatusPortPage.Add('Status port (1-65535):', False);
   StatusPortPage.Values[0] := Initial;
 end;
@@ -124,7 +126,7 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if PageID = StatusPortPage.ID then
-    Result := not (WizardIsTaskSelected('tray') or WizardIsTaskSelected('autostart'));
+    Result := not WizardIsTaskSelected('statusport');
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -166,7 +168,16 @@ begin
     Result := '';
 end;
 
-function ReplaceConfigOnly: Boolean;
+// " -status-port N" when the task is ticked (it does not depend on the tray icon), else nothing: the status port stays off.
+function StatusFlag(Param: string): string;
+begin
+  if WizardIsTaskSelected('statusport') then
+    Result := ' -status-port ' + StatusPort('')
+  else
+    Result := '';
+end;
+
+function ConfigOnly: Boolean;
 begin
   Result := not (WizardIsTaskSelected('autostart') or WizardIsTaskSelected('tray'));
 end;

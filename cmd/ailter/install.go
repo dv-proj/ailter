@@ -286,7 +286,7 @@ func ensureFiles(cfg, logPath string, statusPort int, replace bool, stdout io.Wr
 			return false, fmt.Errorf("the existing config %s is invalid: %v", cfg, lerr)
 		}
 		if statusPort > 0 && all[0].StatusListen == config.StatusOff {
-			fmt.Fprintf(stdout, "  note: the status port is off in %s, so the tray icon has nothing to show.\n  Add \"status_listen\": \"127.0.0.1:%d\" to the config (or to \"_default\") and restart %s.\n", cfg, statusPort, vocab.ProductName)
+			fmt.Fprintf(stdout, "  note: the status port is off in %s, so the tray icon, ailter reload and ailter stop cannot reach it.\n  Add \"status_listen\": \"127.0.0.1:%d\" to the config (or to \"_default\") and restart %s.\n", cfg, statusPort, vocab.ProductName)
 		}
 		for _, c := range all {
 			if c.Log.Path == "" {

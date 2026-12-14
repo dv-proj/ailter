@@ -12,9 +12,12 @@
 #                       system tray (an autostart entry in ~/.config/autostart, started now when a graphical session
 #                       is present); 0 = do not ask and do not set it up; unset = ask in a graphical session
 #                       (not on a headless host or WSL), answer read from the terminal, default No
-#   AILTER_STATUS_PORT  port (1..65535) of the status monitor shown by the tray icon, written to the new config as
-#                       "status_listen": "127.0.0.1:PORT"; answers the question in advance. Unset: the question is
-#                       asked when the tray icon is chosen and a terminal is present (default 8786)
+#   AILTER_STATUS       1 = switch the status port on (127.0.0.1:8786, or AILTER_STATUS_PORT); 0 = do not ask and leave it
+#                       off; unset = ask when the starter config is written (answer read from the terminal, default Yes,
+#                       also on WSL and without the tray icon). The tray icon, "ailter reload" and "ailter stop" need it
+#   AILTER_STATUS_PORT  port (1..65535) of the status port, written to the new config as "status_listen": "127.0.0.1:PORT";
+#                       implies AILTER_STATUS=1 and answers the port question in advance. Unset: asked after a Yes
+#                       when a terminal is present (default 8786). An existing config is never edited
 #   AILTER_REPLACE_CONFIG  1 = if a config already exists, rename it with a date suffix and write the starter config
 #                       (one entry per AI provider); 0 = never ask, keep it; unset = ask when a terminal is present
 #                       and a background service or the tray icon is being set up (default: keep)
@@ -320,16 +323,24 @@ port_in_use() { # port_in_use PORT: true when something listens on it (best effo
   fi
 }
 
-# Sets STATUS_PORT: the env value, else the answer (3 tries) from the terminal, else the default.
+# Decides about the status port; STATUS_PORT stays empty for No. AILTER_STATUS=0 is No, AILTER_STATUS=1 and
+# AILTER_STATUS_PORT are Yes; otherwise the terminal is asked (default Yes, 3 tries for the port), and without a
+# terminal the answer is Yes with the default port.
 choose_status_port() {
+  [ "${AILTER_STATUS:-}" = 0 ] && return 0
   if [ -n "${AILTER_STATUS_PORT:-}" ]; then
     valid_port "$AILTER_STATUS_PORT"
     STATUS_PORT=$PORT_NORM
+  elif [ "${AILTER_STATUS:-}" = 1 ]; then
+    STATUS_PORT=$DEFAULT_STATUS_PORT
   elif ( : </dev/tty ) 2>/dev/null; then
-    STATUS_PORT=
+    printf 'Switch the status port on (127.0.0.1:%s; used by the tray icon, "ailter reload" and "ailter stop")? [Y/n] ' "$DEFAULT_STATUS_PORT" >/dev/tty
+    ans=
+    read -r ans </dev/tty || ans=
+    case $ans in n | N | no | NO | No) return 0 ;; esac
     tries=0
     while [ "$tries" -lt 3 ]; do
-      printf 'Status port for the tray icon [%s]: ' "$DEFAULT_STATUS_PORT" >/dev/tty
+      printf 'Status port [%s]: ' "$DEFAULT_STATUS_PORT" >/dev/tty
       ans=
       read -r ans </dev/tty || ans=
       if [ -z "$ans" ]; then
@@ -349,21 +360,16 @@ choose_status_port() {
     fi
   else
     STATUS_PORT=$DEFAULT_STATUS_PORT
+    echo "Note: the status port is switched on ($STATUS_PORT); to leave it off, rerun with AILTER_STATUS=0"
   fi
   if port_in_use "$STATUS_PORT"; then
     warn "port $STATUS_PORT on 127.0.0.1 is already in use; pick another one in the config (status_listen)"
   fi
 }
 
-# The tray reads the status port from the config: create it when missing, hint when it has no status_listen.
-tray_config() {
-  if [ -e "$CONFIG" ] && [ -z "$REPLACE_CONFIG" ]; then
-    if ! grep -q '"status_listen"[[:space:]]*:[[:space:]]*"' "$CONFIG" 2>/dev/null; then
-      echo "Add \"status_listen\": \"127.0.0.1:${STATUS_PORT:-$DEFAULT_STATUS_PORT}\" to $CONFIG (inside \"_default\" or a config) to enable the tray status."
-    fi
-  else
-    ensure_config || warn "cannot create $CONFIG; the tray status stays off"
-  fi
+# True when the config sets status_listen (a value, "off" included).
+has_status_listen() {
+  grep -q '"status_listen"[[:space:]]*:[[:space:]]*"' "$CONFIG" 2>/dev/null
 }
 
 want_tray() {
@@ -397,13 +403,23 @@ if [ -n "$have_tray" ]; then
     tray_mode=upgrade
   elif want_tray; then
     tray_mode=new
-    choose_status_port
   fi
 fi
 
-if [ -n "$do_service" ] || [ "$tray_mode" = new ]; then
+# An existing config is replaced only on request; AILTER_REPLACE_CONFIG=1 replaces it without a service or the tray too.
+if [ -n "$do_service" ] || [ "$tray_mode" = new ] || [ "${AILTER_REPLACE_CONFIG:-}" = 1 ]; then
   decide_replace
 fi
+
+# The starter config is written when it is missing or replaced: that is the moment to decide about the status port.
+# It is independent of the tray icon: "ailter reload" and "ailter stop" use it too, and on WSL a Windows tray reads it.
+# A plain install (no service, no tray) also leaves the config, so `ailter -name anthropic` works at once.
+cfg_new=
+if [ ! -e "$CONFIG" ] || [ -n "$REPLACE_CONFIG" ]; then
+  cfg_new=1
+  choose_status_port
+fi
+ensure_config || warn "cannot create $CONFIG; run: ailter init"
 
 if [ -n "$do_service" ]; then
   if [ "$os" = darwin ]; then
@@ -414,14 +430,11 @@ if [ -n "$do_service" ]; then
 fi
 
 if [ -n "$tray_mode" ]; then
-  [ "$tray_mode" = new ] && tray_config
   setup_tray || warn "tray setup failed (the binary is installed)"
 fi
 
-# A plain install (no service, no tray) also leaves the starter config, so `ailter -name anthropic` works at once.
-# An existing config is kept; the replace question is only asked together with a service or the tray icon,
-# and AILTER_REPLACE_CONFIG=1 replaces it here as well.
-if [ -z "$do_service$tray_mode" ] && [ "${AILTER_REPLACE_CONFIG:-}" = 1 ]; then
-  decide_replace
+# An existing config is never edited: say how to switch the status port on when a service or the tray is set up now.
+if [ -e "$CONFIG" ] && ! has_status_listen && { [ "$tray_mode" = new ] || { [ -z "$cfg_new" ] && [ -n "$do_service" ]; }; }; then
+  echo "Note: the status port is off in $CONFIG, so the tray icon, \"ailter reload\" and \"ailter stop\" cannot reach AIlter."
+  echo "Add \"status_listen\": \"127.0.0.1:${STATUS_PORT:-$DEFAULT_STATUS_PORT}\" inside \"_default\" and restart AIlter."
 fi
-ensure_config || warn "cannot create $CONFIG; run: ailter init"
