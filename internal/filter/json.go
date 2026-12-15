@@ -479,10 +479,7 @@ func (s *Session) redactEncoded(str, decoded string) (string, bool) {
 	if best.Action == ActionBlock {
 		s.markBlocked(name)
 	}
-	if s.WantItems || best.Action == ActionBlock {
-		s.record(r, best, name, str)
-	}
-	return s.replace(r, name, str), true
+	return s.replace(r, best, name, str), true
 }
 
 func isBase64Byte(c byte) bool {

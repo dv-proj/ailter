@@ -348,7 +348,7 @@ func writeAudit(o *Options, id string, r *http.Request, outcome audit.Outcome, s
 		rec.Findings = s.Findings
 		rec.Blocked = s.Blocked
 		for _, it := range s.Items {
-			rec.Items = append(rec.Items, audit.Item{Entity: it.Entity, Path: it.Path, Len: it.Len, FP: it.FP})
+			rec.Items = append(rec.Items, audit.Item{Entity: it.Entity, PH: it.Placeholder, Path: it.Path, Len: it.Len, FP: it.FP})
 		}
 	}
 	if err := o.Audit.Write(rec); err != nil {

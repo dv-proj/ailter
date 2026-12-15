@@ -31,6 +31,7 @@ func (o Outcome) String() string { return string(o) }
 // Item is one finding (only with detail).
 type Item struct {
 	Entity string `json:"entity"`
+	PH     string `json:"ph,omitempty"`
 	Path   string `json:"path"`
 	Len    int    `json:"len"`
 	FP     string `json:"fp,omitempty"`

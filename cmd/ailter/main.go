@@ -259,6 +259,7 @@ type serveEnv struct {
 	repls     map[string]*replog.Writer // by replacements file path
 	replSets  map[string]config.LogConfig
 	closers   []func()
+	fpShared  func(string) string // process-wide fingerprint for configs with log.replacements but no audit fingerprint
 
 	statusLog       *slog.Logger // process-level logger (log settings of the first config), no config attribute
 	statusLogToFile bool
@@ -321,11 +322,29 @@ func (e *serveEnv) auditWriter(cfg *config.Config, log *slog.Logger) (*audit.Wri
 	return aw, nil
 }
 
+// fingerprint returns the fingerprint function of cfg: the audit writer's when
+// it has one, else (with log.replacements on) one process-wide function made on
+// first use, so audit items and the replacements file carry the same code and a
+// reload keeps it. nil means no fingerprints.
+func (e *serveEnv) fingerprint(cfg *config.Config, aw *audit.Writer, log *slog.Logger) (func(string) string, *serveFail) {
+	if fp := aw.FingerprintFunc(); fp != nil || !cfg.Log.Replacements {
+		return fp, nil
+	}
+	if e.fpShared == nil {
+		fp, err := audit.NewFingerprint()
+		if err != nil {
+			log.Error("fingerprint", vocab.LogErr, err)
+			return nil, &serveFail{code: exitRuntime}
+		}
+		e.fpShared = fp
+	}
+	return e.fpShared, nil
+}
+
 // replacementsWriter returns the replacements writer of cfg, or nil when
 // log.replacements is off. The file is named after log.path (the same rotation
 // settings); a path shared by several configs is opened once and the first
-// config's settings apply. fp is the fingerprint function of the audit writer
-// (nil: the writer makes its own key).
+// config's settings apply. fp is the fingerprint function of the unit.
 func (e *serveEnv) replacementsWriter(cfg *config.Config, fp func(string) string, log *slog.Logger) (*replog.Writer, *serveFail) {
 	if !cfg.Log.Replacements {
 		return nil, nil
@@ -361,11 +380,15 @@ func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveCo
 	if f != nil {
 		return serveUnit{}, liveConfig{}, f
 	}
-	rw, f := env.replacementsWriter(cfg, aw.FingerprintFunc(), log)
+	fp, f := env.fingerprint(cfg, aw, log)
 	if f != nil {
 		return serveUnit{}, liveConfig{}, f
 	}
-	eng, err := cfg.Engine(aw.FingerprintFunc())
+	rw, f := env.replacementsWriter(cfg, fp, log)
+	if f != nil {
+		return serveUnit{}, liveConfig{}, f
+	}
+	eng, err := cfg.Engine(fp)
 	if err != nil {
 		fail(env.stderr, err)
 		return serveUnit{}, liveConfig{}, &serveFail{code: exitConfig}
@@ -407,7 +430,7 @@ func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveCo
 		upstream: netx.RedactProxy(up.String()),
 		handler:  handler,
 		stats:    stats,
-	}, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: aw.FingerprintFunc(), network: cfg.Network, tr: tr}, nil
+	}, liveConfig{cfg: cfg, handler: handler, log: log, fingerprint: fp, network: cfg.Network, tr: tr}, nil
 }
 
 // serveStatus carries what the status endpoint of one serve run needs from

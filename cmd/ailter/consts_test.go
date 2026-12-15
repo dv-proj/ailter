@@ -56,4 +56,6 @@ const (
 	msgNotReady     = "not ready"
 	netTCP          = "tcp"
 	osWindows       = "windows"
+	phEmail1        = "[EMAIL_1]"
+	addrIvan        = "ivan@example.com"
 )

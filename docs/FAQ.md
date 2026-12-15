@@ -131,13 +131,19 @@ There are three levels, from safe to sensitive.
 
 1. The counters. The info line of the log has `findings=map[ip:1 phone:20 token:139]`: how many values of each entity were found in this request. Agents resend the whole history with every turn, so the same values are counted again in the next request; the numbers are per request, not distinct values.
 
-2. Where a value sits. The audit file with `detail` and `fingerprint` lists the JSON path and an 8-hex code of every finding, still without values:
+2. Where a value sits. The audit file with `detail` and `fingerprint` lists the entity, the placeholder (`ph`), the JSON path, the length and an 8-hex code (`fp`) of every finding, still without values:
 
    ```jsonc
    "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
    ```
 
-   The same code means the same value within one process run. To list the paths of one value:
+   The same `fp` means the same value within one process run (the placeholder numbering restarts with every request, so do not use `ph` for that). The file has one line per request; one row per finding:
+
+   ```bash
+   jq -r '.req as $r | .items[]? | [$r, .entity, .ph, .path, .len, .fp] | @tsv' /home/me/.local/state/ailter/audit.jsonl
+   ```
+
+   To list the paths of one value:
 
    ```bash
    jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit.jsonl
@@ -159,7 +165,13 @@ There are three levels, from safe to sensitive.
    grep ':phone:' ~/.local/state/ailter/ailter.replacements.log
    ```
 
-   A line is `<HMAC>:<module>:<placeholder>:<value>`, for example `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. The first field is the `fp` of the audit item, so you can go from a path in the audit file to the value. Details are in [Logs and audit](MANUAL.md#logs-and-audit).
+   A line is `<HMAC>:<module>:<placeholder>:<value>`, for example `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. The first field is the `fp` of the audit item (with `log.replacements` on, `fp` is written even without `"fingerprint": true`), so you go from a path in the audit file to the value by its code:
+
+   ```bash
+   grep 9f2c1a0b ~/.local/state/ailter/ailter.replacements.log
+   ```
+
+   Details are in [Logs and audit](MANUAL.md#logs-and-audit).
 
 ## The tray icon, "ailter reload" or "ailter stop" sees nothing, why?
 

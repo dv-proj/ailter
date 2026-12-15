@@ -846,7 +846,13 @@ By default the log goes to stderr. `log.path` writes it to a file instead (mode 
 {"default": {"log": {"path": "/home/me/.local/state/ailter/ailter.log", "max_mb": 10, "keep": 3}}}
 ```
 
-Messages and logs contain entity names and JSON paths, never values, with one opt-in exception described below. `audit.path` adds a JSONL audit file (mode 0600, rotated once at `audit.max_mb`); `audit.detail` adds one item per finding and `audit.fingerprint` an 8-hex HMAC per value (random key per process).
+Messages and logs contain entity names and JSON paths, never values, with one opt-in exception described below. `audit.path` adds a JSONL audit file (mode 0600, rotated once at `audit.max_mb`); `audit.detail` adds one item per finding (`entity`, `ph`, `path`, `len`) and `audit.fingerprint` an 8-hex HMAC `fp` per value (random key per process). `ph` is the placeholder that was put into the request, for example `[PHONE_3]`; its numbering restarts with every request, so use `fp`, not `ph`, to link a value across requests. With `log.replacements` on, `fp` is written even if `audit.fingerprint` is off.
+
+The audit file is JSONL with one line per request and all its items. One row per item:
+
+```bash
+jq -r '.req as $r | .items[]? | [$r, .entity, .ph, .path, .len, .fp] | @tsv' audit.jsonl
+```
 
 The `findings` field of the info line is a count per request, for example `findings=map[ip:1 phone:20 token:139]`. Agents resend the whole history with every turn, so the same values are counted again in each request; the numbers say how much was found in this request, not how many distinct values exist.
 
@@ -866,7 +872,7 @@ One line per replacement:
 <HMAC>:<module>:<placeholder>:<value>
 ```
 
-- `HMAC`: 8 hex characters, the HMAC-SHA256 of the value with a random key per process. It equals `fp` of the audit items when `audit.fingerprint` is on, so you can find the path of a value in the audit file and the value itself here by the same code.
+- `HMAC`: 8 hex characters, the HMAC-SHA256 of the value with a random key per process. It equals `fp` of the audit items (written when `audit.fingerprint` or `log.replacements` is on), so the audit file tells where a value was (`path`, `len`, `ph`, `entity`) and this file tells what it was: `grep 9f2c1a0b ailter.replacements.log`.
 - `module`: the entity name (`token`, `phone`).
 - `placeholder`: the exact text put into the request, for example `[PHONE_1]`. The numbering restarts with every request. A custom `placeholder` format may contain `:`, then the line is ambiguous; the value is always the last field.
 - `value`: the original value on one line, with `\\`, `\n` and `\r` escaped, cut at 4096 bytes with `...`.

@@ -88,16 +88,22 @@ func TestServeAllTwoConfigs(t *testing.T) {
 	}
 }
 
-// log.replacements with audit.fingerprint: the file is named after the log and
-// its codes are the fp of the audit items.
-func TestServeAllReplacements(t *testing.T) {
+// auditedItem is the part of an audit item the tests read.
+type auditedItem struct{ PH, FP string }
+
+// serveOneMail runs serveAll with an audit file (detail on) and the given
+// log.replacements and audit.fingerprint settings, sends the same message twice
+// and returns the audit items of the first record and the replacements file
+// (empty when it was not written).
+func serveOneMail(t *testing.T, replacements, fingerprint bool) (items []auditedItem, replFile string) {
+	t.Helper()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
 	defer up.Close()
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
 	auditPath := filepath.Join(dir, auditFileName)
-	cfgFile := writeCfg(t, fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"upstream":%q,"log":{"path":%q,"replacements":true},"audit":{"path":%q,"detail":true,"fingerprint":true}}}`,
-		addrEphemeral, up.URL, logPath, filepath.ToSlash(auditPath)))
+	cfgFile := writeCfg(t, fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"upstream":%q,"log":{"path":%q,"replacements":%t},"audit":{"path":%q,"detail":true,"fingerprint":%t}}}`,
+		addrEphemeral, up.URL, logPath, replacements, filepath.ToSlash(auditPath), fingerprint))
 	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +116,7 @@ func TestServeAllReplacements(t *testing.T) {
 	go func() { done <- serveAll(ctx, cfgs, nil, &errb, func(a []net.Addr) { addrs <- a }) }()
 	select {
 	case a := <-addrs:
-		for i := 0; i < 2; i++ { // the second request repeats the first: one line
+		for i := 0; i < 2; i++ { // the second request repeats the first: one replacements line
 			resp, err := http.Post(httpScheme+a[0].String()+"/v1/x", mimeJSON, strings.NewReader(bodyMailIvan))
 			if err != nil {
 				t.Fatal(err)
@@ -124,21 +130,45 @@ func TestServeAllReplacements(t *testing.T) {
 	}
 	cancel()
 	<-done
-	var rec struct{ Items []struct{ FP string } }
+	var rec struct{ Items []auditedItem }
 	first, _, _ := strings.Cut(readTestFile(t, auditPath), "\n")
-	if err := json.Unmarshal([]byte(first), &rec); err != nil || len(rec.Items) != 1 || rec.Items[0].FP == "" {
+	if err := json.Unmarshal([]byte(first), &rec); err != nil || len(rec.Items) != 1 {
 		t.Fatalf("audit %q: %v", first, err)
 	}
-	want := rec.Items[0].FP + ":email:[EMAIL_1]:ivan@example.com\n"
 	rpath := config.ReplacementsPath(logPath)
-	if got := readTestFile(t, rpath); got != want {
-		t.Errorf("replacements %q, want %q", got, want)
+	if replacements {
+		if st, err := os.Stat(rpath); err != nil || (runtime.GOOS != osWindows && st.Mode().Perm() != 0o600) {
+			t.Errorf("mode %v %v", st, err)
+		}
+		replFile = readTestFile(t, rpath)
+	} else if _, err := os.Stat(rpath); err == nil {
+		t.Error("the replacements file exists though the setting is off")
 	}
-	if st, err := os.Stat(rpath); err != nil || (runtime.GOOS != osWindows && st.Mode().Perm() != 0o600) {
-		t.Errorf("mode %v %v", st, err)
-	}
-	if strings.Contains(readTestFile(t, filepath.FromSlash(logPath)), "ivan@example.com") {
+	if strings.Contains(readTestFile(t, filepath.FromSlash(logPath)), addrIvan) {
 		t.Error("the log holds the value")
+	}
+	return rec.Items, replFile
+}
+
+// log.replacements: the file is named after the log; its codes are the fp of
+// the audit items, with and without audit.fingerprint, and each item names the
+// placeholder of its line. Both off: no fp.
+func TestServeAllReplacements(t *testing.T) {
+	for _, c := range []struct{ replacements, fingerprint bool }{{true, true}, {true, false}} {
+		items, repl := serveOneMail(t, c.replacements, c.fingerprint)
+		if items[0].PH != phEmail1 || len(items[0].FP) != 8 {
+			t.Fatalf("%+v: item %+v", c, items[0])
+		}
+		if want := items[0].FP + ":email:" + items[0].PH + ":" + addrIvan + "\n"; repl != want {
+			t.Errorf("%+v: replacements %q, want %q", c, repl, want)
+		}
+	}
+	items, _ := serveOneMail(t, false, false)
+	if items[0].PH != phEmail1 || items[0].FP != "" {
+		t.Errorf("both off: item %+v", items[0])
+	}
+	if items, _ = serveOneMail(t, false, true); len(items[0].FP) != 8 {
+		t.Errorf("audit fingerprint only: item %+v", items[0])
 	}
 }
 

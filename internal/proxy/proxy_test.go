@@ -479,8 +479,12 @@ func TestReplacementsSameCodeAsAuditFingerprint(t *testing.T) {
 	eng, _ := c.Engine(aw.FingerprintFunc())
 	e := newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit, o.Replacements = aw, rw }})
 	e.post(pathMessages, mimeJSON, bodyCallPhone)
-	fp := readAudit(t, filepath.Join(dir, "audit.jsonl"))[0].Items[0].FP
-	if want := fp + ":phone:[PHONE_1]:+7 916 123-45-67\n"; readFile(t, rpath) != want {
+	item := readAudit(t, filepath.Join(dir, "audit.jsonl"))[0].Items[0]
+	fp := item.FP
+	if item.PH != "[PHONE_1]" {
+		t.Errorf("audit item %+v", item)
+	}
+	if want := fp + ":phone:" + item.PH + ":+7 916 123-45-67\n"; readFile(t, rpath) != want {
 		t.Errorf("replacements %q, want %q", readFile(t, rpath), want)
 	}
 }
