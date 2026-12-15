@@ -59,8 +59,11 @@ var catalogue = []Spec{
 	{Name: RUInn, Label: "INN", Priority: 60, Norm: normDigits, Params: func() any { return defaultRUParams(RUInn) }, Doc: "Russian INN tax numbers.", build: buildRUInn},
 	{Name: ModuleHost, Label: "HOST", Priority: 65, Norm: strings.ToLower, Params: func() any { return &hostParams{} }, ExampleParams: func() any { return map[string]any{"hosts": []string{"corp.example.com"}} }, Doc: "Your own host names; empty until you list hosts.", build: buildModuleHost},
 	{Name: IP, Label: "IP", Priority: 55, Params: func() any { return &ipParams{SkipPrivate: true, V6: true} }, Doc: "IPv4 and IPv6 addresses.", build: buildIP},
-	{Name: Phone, Label: "PHONE", Priority: 20, Norm: normDigits, Params: func() any { return &phoneParams{MinDigits: 6} }, Doc: "Phone numbers (any run of digits of the minimum length).", build: buildPhone},
+	{Name: Phone, Label: "PHONE", Priority: 20, Norm: normDigits, Params: func() any { return &phoneParams{MinDigits: defaultPhoneMinDigits} }, Doc: "Phone numbers (any run of digits of the minimum length).", build: buildPhone},
 }
+
+// defaultPhoneMinDigits is the default phone.min_digits.
+const defaultPhoneMinDigits = 9
 
 // CustomPriority and CustomAction are the defaults of custom entities.
 const CustomPriority = 85

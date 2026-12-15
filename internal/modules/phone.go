@@ -12,10 +12,11 @@ type phoneParams struct {
 }
 
 // phoneModule finds any sequence of at least min_digits digits, optionally
-// separated by spaces and punctuation (- ( ) . , / \ _ +), e.g.
-// "+7 (916) 123-45-67". Deliberately aggressive: dates like 2026-12-11 match
-// too. It is a hand-written equivalent of the regex
-// `[+(]{0,2}\d(?:[ \t().,/\\_+-]{0,3}\d)*`, which is slow on large inputs.
+// separated by spaces and punctuation (- ( ) , / \ _ +), e.g.
+// "+7 (916) 123-45-67". A dot is not a separator, so versions and decimal
+// numbers ("1.2.3.4.5") do not join into one run. Deliberately aggressive:
+// dates like 2026-12-11 match too. It is a hand-written equivalent of the regex
+// `[+(]{0,2}\d(?:[ \t(),/\\_+-]{0,3}\d)*`, which is slow on large inputs.
 type phoneModule struct{ min, max int }
 
 func buildPhone(a any) (filter.Module, error) {
@@ -37,7 +38,7 @@ func (m *phoneModule) MayMatch(text string) bool {
 
 func isPhoneSep(c byte) bool {
 	switch c {
-	case ' ', '\t', '(', ')', '.', ',', '/', '\\', '_', '+', '-':
+	case ' ', '\t', '(', ')', ',', '/', '\\', '_', '+', '-':
 		return true
 	}
 	return false

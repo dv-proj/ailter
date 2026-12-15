@@ -119,6 +119,8 @@ CONFIG=$CFG_DIR/ailter/config.jsonc
 UNIT=$CFG_DIR/systemd/user/ailter.service
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 DESKTOP=$CFG_DIR/autostart/ailter-tray.desktop
+# LOGFILE: launchd writes the output of the agent there; "init -log" also puts it into the commented "log"
+# example of the starter config and uses its directory as audit.path in the commented "audit" example.
 if [ "$os" = darwin ]; then
   LOGFILE=$HOME/Library/Logs/ailter.log
 else

@@ -107,7 +107,7 @@ Settings come from, in order of priority: flags, environment, the config file, b
 | `-log-level` | `AILTER_LOG_LEVEL` | `log.level` |
 | `-status-listen` | `AILTER_STATUS_LISTEN` | `status_listen` (the status port, off by default) |
 
-Each detector can be set to `redact`, `block` (reject the request with 403) or `off`. Validate a file with `ailter serve -check -config file.jsonc`, and see where every value comes from with `-explain`.
+A detector is active only when it is listed in `modules`: `redact`, `block` (reject the request with 403) or `off`. Without a `modules` entry nothing is filtered (the starter config lists `email`; list the others you need). Validate a file with `ailter serve -check -config file.jsonc`, and see where every value comes from with `-explain`.
 
 Everything else (examples, the entity table, custom names and hosts, several configs in one file, proxy and VPN, logs and audit, limits) starts at [Configuration in the manual](docs/MANUAL.md#configuration).
 

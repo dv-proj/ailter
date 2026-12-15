@@ -52,6 +52,10 @@ type Record struct {
 	Items    []Item         `json:"items,omitempty"`
 }
 
+// Keep is the number of rotated audit files kept; the replacements file next to
+// the audit file keeps the same number.
+const Keep = 1
+
 // Writer appends records to a file; a nil *Writer is a no-op.
 type Writer struct {
 	f      *logfile.Writer
@@ -72,7 +76,7 @@ func New(path string, maxMB int, detail, fingerprint bool) (*Writer, error) {
 		}
 		w.fp = fp
 	}
-	f, err := logfile.Open(path, maxMB, 1)
+	f, err := logfile.Open(path, maxMB, Keep)
 	if err != nil {
 		return nil, err
 	}

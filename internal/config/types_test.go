@@ -65,7 +65,7 @@ func tagPaths(t reflect.Type, prefix string, out map[string]bool) {
 func TestKeyConstantsMatchTags(t *testing.T) {
 	paths := map[string]bool{}
 	tagPaths(reflect.TypeOf(Config{}), "", paths)
-	for _, k := range []string{keyListen, KeyStatusListen, keyUpstream, keyMode, keyLogLevel, keyLogPath, KeyLogReplacements, keyModules} {
+	for _, k := range []string{keyListen, KeyStatusListen, keyUpstream, keyMode, keyLogLevel, keyAuditPath, KeyAuditReplacements, keyModules} {
 		if !paths[k] {
 			t.Errorf("key %q is not a json path of Config", k)
 		}

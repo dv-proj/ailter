@@ -24,7 +24,7 @@ func runInit(args []string, stdout, stderr io.Writer, getenv func(string) string
 	var statusPort int
 	var replace bool
 	fs.StringVar(&cfg, string(vocab.FlagConfig), "", "config file to create (default: the per-user config path)")
-	fs.StringVar(&logPath, string(vocab.FlagLog), "", "log file to write into log.path (default: no log.path)")
+	fs.StringVar(&logPath, string(vocab.FlagLog), "", "log file named in the commented \"log\" example, and its directory as audit.path in the audit example (default: the per-user log directory)")
 	fs.IntVar(&statusPort, string(vocab.FlagStatusPort), 0, "switch the status port on (tray icon, reload, stop): write status_listen 127.0.0.1:PORT")
 	fs.BoolVar(&replace, string(vocab.FlagReplaceConfig), false, "if the config exists, rename it with a date suffix (config.YYYYMMDD-HHMMSS.jsonc) and write the starter config")
 	if err := fs.Parse(args); err != nil {

@@ -23,7 +23,7 @@ The "Now" column describes the code before this work.
 | Area | Now | Spec |
 |---|---|---|
 | Config | `modules: {name: action}` only | string **or** object per module, `custom`, `allow`, `exclude`, `json`, `audit`, limits; unknown fields are an error |
-| Unlisted modules | disabled when `modules` is non-empty | take the catalogue default (section 4) |
+| Unlisted modules | disabled when `modules` is non-empty | disabled always: an entity is active only when listed in `modules` (section 4.2) |
 | Overlaps | leftmost-longest, losers dropped | priority-based, losers' uncovered parts re-scanned (section 5) |
 | JSON | every literal scanned, nearest key only | key stack, skip keys, secret keys, base64/data-URI skip, embedded JSON (section 6) |
 | Entities | phone, email, token, card | + private_key, url_creds, iban, ip, ru_inn, ru_snils, ru_passport, custom |
@@ -94,7 +94,7 @@ The starter config and its `exclude` examples are generated from the catalogue. 
 ## 4. Configuration
 
 ### 4.1 Sources and precedence
-Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.jsonc` on Windows, `$XDG_CONFIG_HOME/ailter/config.jsonc` or `~/.config/ailter/config.jsonc` elsewhere); a bare start (no arguments, or `serve` alone) with no `AILTER_CONFIG` and no per-user file first creates it with the starter content (as `init`, no `log.path`, status port off), prints one line to stderr and runs it; creation failure is a warning and the run goes on without a file. Without any file (a start with flags, `-config`, or `AILTER_CONFIG`), the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config. The file may contain `//` and `/* */` comments (stripped before decoding, line numbers preserved); trailing commas before `}` or `]` are allowed.
+Flag > environment > config file > built-in defaults. The config file comes from `-config`, then `AILTER_CONFIG`, then the per-user file if it exists (`%APPDATA%\ailter\config.jsonc` on Windows, `$XDG_CONFIG_HOME/ailter/config.jsonc` or `~/.config/ailter/config.jsonc` elsewhere); a bare start (no arguments, or `serve` alone) with no `AILTER_CONFIG` and no per-user file first creates it with the starter content (as `init`, status port off), prints one line to stderr and runs it; creation failure is a warning and the run goes on without a file. Without any file (a start with flags, `-config`, or `AILTER_CONFIG`), the built-in defaults are used and the status port is off (unless `-status-listen` or `AILTER_STATUS_LISTEN` is given). JSON is decoded with `DisallowUnknownFields`. Any validation error stops the process with exit code 2 and a message that names the field. Never start with a partially valid config. The file may contain `//` and `/* */` comments (stripped before decoding, line numbers preserved); trailing commas before `}` or `]` are allowed.
 
 | Flag | Env | Config field |
 |---|---|---|
@@ -136,25 +136,25 @@ Named configs. The file is an object of named configs (top-level key = name, val
 | `log.path` | string | `""` (stderr) | log to this file only (mode 0600, parent directory created, append); if it cannot be opened the start fails with exit 1 |
 | `log.max_mb` | int >= 1 | `10` | at this size, rotate: `<path>` -> `<path>.1` -> ... -> `<path>.<keep>` |
 | `log.keep` | int 1..20 | `3` | number of rotated files kept; the oldest is dropped |
-| `log.replacements` | bool | `false` | write every replacement, with the original value in clear text, to `<log.path stem>.replacements<ext>` (section 9); needs `log.path`, otherwise exit 2; same rotation and mode 0600; restart-only |
-| `audit.path` | string | `""` (off) | JSONL file, created with mode 0600 |
+| `audit.path` | string | `""` (off) | DIRECTORY for the audit files (created if missing), holding `audit.jsonl` and, with `audit.replacements`, `audit.replacements.jsonl` (files mode 0600). A path that is an existing regular file, or ends in `.jsonl`, `.json` or `.log`, is a config error that asks for the directory |
 | `audit.detail` | bool | `false` | write one item per finding (entity, placeholder, path, length) |
 | `audit.fingerprint` | bool | `false` | add an 8-hex HMAC-SHA256 of each value; the key is random per process and never written anywhere |
-| `audit.max_mb` | int | `50` | at this size, rename the file to `<path>.1` (one generation is kept) |
+| `audit.replacements` | bool | `false` | write every replacement, with the original value in clear text, to `<audit.path>/audit.replacements.jsonl` (section 9); needs `audit.path`, otherwise exit 2; implies `fp`; same rotation as the audit file, mode 0600; restart-only |
+| `audit.max_mb` | int | `50` | at this size, rename the file to `<path>.1` (one generation is kept); also the rotation of the replacements file |
 | `network.proxy` | string | `"env"` | `"env"`: `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` of the environment; `"none"`: direct, environment ignored; or a URL with scheme `http`, `https`, `socks5` or `socks5h` (userinfo allowed). Credentials in `http://` to a non-loopback proxy log a warning |
 | `network.bind` | string | `""` (off) | interface name (`tun0`, `wg0`, `Ethernet 2`) or a local IP; section 4.5 |
 | `network.ca_file` | string | `""` | extra PEM CA bundle added to the system pool; must exist and parse at start |
 | `network.dial_timeout_ms` | int ≥100 | `10000` | timeout of one outbound TCP dial (to the upstream or to the proxy) |
-| `modules` | object | `{}` | `name → action` string or the object below; unlisted entities use catalogue defaults |
+| `modules` | object | `{}` | `name → action` string or the object below. An entity is active only when it is listed: with `redact` or `block`, or as an object with `params`, `label` or `allow` (which means `redact` unless `action` says otherwise); `off` disables it. Empty or missing `modules` enables no entity (only `custom` entities and exclusions remain), in config files, flag-only runs, `scan` and the bare first run alike. `-check`, `-explain`, the start log and a reload then warn: `no modules enabled, nothing is filtered: list entities in "modules" (for example "email": "redact") or add custom entities`. Custom entities count as active; the exclusions (`uuid`, `hex_hash`) do not |
 | `custom` | []object | `[]` | section 4.3 |
 
 Module object (`modules.<name>`):
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `action` | `redact`\|`block`\|`off` | catalogue | `off`: the module is not registered at all |
+| `action` | `redact`\|`block`\|`off` | `redact` | `off`: the module is not registered at all |
 | `priority` | int 1..999 | catalogue | for `token`, sets the known-format priority; generic templates always use 10 |
-| `label` | string `^[A-Z][A-Z0-9_]{0,15}$` | catalogue | unique among enabled entities |
+| `label` | string `^[A-Z][A-Z0-9_]{0,15}$` | catalogue | unique among enabled entities; a custom label equal to a built-in label is a duplicate-label error only when that built-in is listed |
 | `allow` | []string | `[]` | per-entity allow list |
 | `params` | object | `{}` | entity-specific (catalogue); the module validates it, and unknown params are an error |
 
@@ -198,7 +198,7 @@ Typical:
       {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
       {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
     ],
-    "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true}
+    "audit": {"path": "/home/me/.local/state/ailter/audit", "detail": true}
   }
 }
 ```
@@ -232,11 +232,11 @@ All defaults are `redact` except where stated. "Context" means a case-insensitiv
 | `module_host` | HOST | 65 | private host names from `hosts` (domain and subdomains, `*.tld`); only the host is replaced, the path stays; finds nothing until `hosts` is set | - | `hosts` ([]), `except` ([], hosts that stay visible) |
 | `ip` | IP | 55 | IPv4 dotted quad; IPv6 candidates `[0-9A-Fa-f:]{3,39}` with ≥2 colons | `netip.ParseAddr`; private, loopback, link-local, unspecified and documentation ranges get `pass` | `skip_private` (true), `v6` (true) |
 | exclusions | - | 50 | `uuid`, `hex_hash` (`\b[0-9a-f]{40}\b`, `\b[0-9a-f]{64}\b`), `iso_date` (`\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?`), `semver` (`\bv\d+\.\d+\.\d+\b`) | - | action `pass` |
-| `phone` | PHONE | 20 | current regex (any 6+ digit run with separators, dates included) | ≥ `min_digits` digits | `min_digits` (6), `max_digits` (0 = no limit) |
+| `phone` | PHONE | 20 | a run of digits with separators (space, tab, `(`, `)`, `,`, `/`, `\`, `_`, `+`, `-`; the dot is not a separator, so `2026-12-15` and `+7 912.345.67.89` are not matched by default) | ≥ `min_digits` digits | `min_digits` (9), `max_digits` (0 = no limit) |
 
 Why RU IDs need context: without it, a random 10-digit number passes the INN checksum about once in ten tries, so mobile numbers would get the label INN. Without context, these numbers are still redacted as `phone`, so nothing leaks. They only lose the better label.
 
-Left out on purpose: person names and addresses (no reliable stdlib method; use `custom.literals`), dates of birth (phone already catches dates), MAC addresses, crypto wallets, foreign national IDs (rare for this user base; use `custom.patterns`), UUIDs and git hashes (not sensitive, excluded by default).
+Left out on purpose: person names and addresses (no reliable stdlib method; use `custom.literals`), dates of birth, MAC addresses, crypto wallets, foreign national IDs (rare for this user base; use `custom.patterns`), UUIDs and git hashes (not sensitive, excluded by default).
 
 #### 5.1.1 Token known formats (priority 90)
 Current list (AWS `AKIA…`, GitHub `gh[pousr]_`, `github_pat_`, `sk-` incl. `sk-ant-`, Slack `xox?-`, JWT, Z.ai `hex32.alnum16`), plus:
@@ -318,18 +318,18 @@ Status codes: 400 the request body cannot be read (`cannot read the request body
 ## 9. Logging, audit, dry-run
 
 - No log line or audit record, at any level, contains a matched value, a part of one, or the surrounding text, with one opt-in exception: the replacements file (below). `debug` adds per-finding `entity`, `path`, `len`.
-- Replacements file, `log.replacements` (off by default, restart-only): the exception to the rule above. It holds the original values, real secrets and personal data in clear text, so it is for tuning filters only; keep it private (mode 0600) and delete it after. It is `<log.path stem>.replacements<ext>` (`ailter.log` -> `ailter.replacements.log`; no extension -> `<path>.replacements`), has the rotation of the log (`log.max_mb`, `log.keep`) and needs `log.path` (otherwise a config error, exit 2). One line per replacement: `<HMAC>:<module>:<placeholder>:<value>`. `HMAC` is the 8-hex HMAC-SHA256 of the value with the random per-process key, equal to `fp` of the audit items (written when `audit.fingerprint` or `log.replacements` is on). `module` is the entity name. `placeholder` is the exact text put into the request (`[PHONE_1]`; the numbering restarts with every request; a custom placeholder format may contain `:`, so the line can be ambiguous and the value is the last field). `value` is the original value on one line (`\\`, `\n`, `\r` escaped), cut at 4096 bytes with `...`. A (module, placeholder, value) triple is written once per process. It is written in `dry_run` (what would be replaced) and for `block` actions.
+- Replacements file, `audit.replacements` (off by default, restart-only): the exception to the rule above. It holds the original values, real secrets and personal data in clear text, so it is for tuning filters only; keep it private (mode 0600) and delete it after. It is `audit.replacements.jsonl` in the `audit.path` directory next to `audit.jsonl`, has the rotation of the audit file (`audit.max_mb`) and needs `audit.path` (otherwise a config error, exit 2). One line per replacement: `<HMAC>:<module>:<placeholder>:<value>`. `HMAC` is the 8-hex HMAC-SHA256 of the value with the random per-process key, equal to `fp` of the audit items (written when `audit.fingerprint` or `audit.replacements` is on). `module` is the entity name. `placeholder` is the exact text put into the request (`[PHONE_1]`; the numbering restarts with every request; a custom placeholder format may contain `:`, so the line can be ambiguous and the value is the last field). `value` is the original value on one line (`\\`, `\n`, `\r` escaped), cut at 4096 bytes with `...`. A (module, placeholder, value) triple is written once per process. It is written in `dry_run` (what would be replaced) and for `block` actions. With several configs on one `audit.path`, if the first has neither `fingerprint` nor `replacements`, a later config with `replacements` gets its own key, so its `fp` codes do not match the audit file (a warning is logged). The old key `log.replacements` is an unknown field.
 - Info line per request with findings: `req`, `method`, `path`, `outcome` (`forwarded|blocked|dry_run|error`), `findings` (entity → count for this request; the history that agents resend is counted again in every request), `blocked`, `scan_ms`, `bytes`.
 - Startup line: listen, upstream, mode, and enabled entities as `name=action/prio`. `dry_run` logs a `warn` at startup: "requests are forwarded UNFILTERED".
 - Audit JSONL (one line per request that has findings or an error):
 ```json
 {"ts":"2026-12-11T10:00:00Z","req":"a1b2c3d4","method":"POST","path":"/api/anthropic/v1/messages","mode":"enforce","outcome":"forwarded","bytes":182344,"scan_ms":7,"findings":{"phone":2,"email":1},"blocked":[],"items":[{"entity":"phone","ph":"[PHONE_3]","path":"messages[4].content[0].text","len":16,"fp":"9f2c1a0b"}]}
 ```
-`items` only with `audit.detail`. `ph` is the exact placeholder put into the request (its numbering restarts with every request, so it does not link requests). `fp` only with `audit.fingerprint` or `log.replacements`: it is the same 8-hex HMAC as the first field of a replacements file line, from one function per process, stable across reloads. The fingerprint links repeats of a value within one process run and nothing more; with `log.replacements` the value is found by `grep <fp>` in the replacements file.
+`items` only with `audit.detail`. `ph` is the exact placeholder put into the request (its numbering restarts with every request, so it does not link requests). `fp` only with `audit.fingerprint` or `audit.replacements`: it is the same 8-hex HMAC as the first field of a replacements file line, from one function per process, stable across reloads. The fingerprint links repeats of a value within one process run and nothing more; with `audit.replacements` the value is found by `grep <fp>` in the replacements file.
 - `dry_run`: full detection and resolution, block decisions are logged as `would_block`, and the original body is forwarded with no restorer.
 
 ## 10. False-positive mitigation summary
-Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and identifier-shape checks plus a low priority for generic tokens; the code-expression rejection for key=value; exclusions (`uuid`, `hex_hash` on by default; `iso_date`, `semver` opt-in); allow lists that also protect their spans; skip keys and binary skip; the `scan` subcommand to test configs against real text; `dry_run` with an audit log to measure rates before enforcing. Accepted on purpose: the aggressive phone rule (dates, long numbers, `1.22.333` versions) because redaction is reversible in responses.
+Checksums (Luhn, mod-97, INN, SNILS); context words for RU IDs; entropy and identifier-shape checks plus a low priority for generic tokens; the code-expression rejection for key=value; exclusions (`uuid`, `hex_hash` on by default; `iso_date`, `semver` opt-in); allow lists that also protect their spans; skip keys and binary skip; the `scan` subcommand to test configs against real text; `dry_run` with an audit log to measure rates before enforcing. Accepted on purpose: the broad phone rule (long numbers and digit runs with separators; the dot is not a separator, so `1.22.333` versions never match, and `2026-12-15` style dates match only with `min_digits` below 9) because redaction is reversible in responses.
 
 ## 11. Performance and limits
 - Prefilters: digit entities need ≥ `min_digits` ASCII digits in the string (a single counting pass); `email` needs `@`; `private_key` needs `-----BEGIN`; `url_creds` needs `://`; `iban` needs an upper-case letter followed by a digit.
@@ -353,7 +353,7 @@ ailter help                                                # also -h, --help; ex
 ```
 `scan` prints `entity  label  line:col  len  action` per finding. `-show` adds the original value; this is local-only output for tuning. `-json` treats the input as a request body. With no subcommand, the program runs `serve`. `install`, `uninstall` and `status` work on Windows only (exit 1 elsewhere). Exit codes: 0 ok (including `help`), 1 runtime error (for example a port in use), 2 config or flag error (including an unknown command), 3 (`scan` only) something would be blocked.
 
-`-status-listen` also reads `AILTER_STATUS_LISTEN`. On Windows, `install` creates a second Task Scheduler task `ailter-tray` that starts `ailter-tray`; `install -tray-only` creates or refreshes only that task. A missing config is created as the starter config (`config.StarterJSON`, also written by `init` and `install.sh`): `_default` with `log.path` and, with `-status-port N`, `"status_listen":"127.0.0.1:N"`, plus one named config per provider of `internal/config/starter_providers.json` (embedded; openai, anthropic, gemini, deepseek, zai, qwen, moonshot, kimi-code, mistral, xai, minimax, qwen-coding) listening on 127.0.0.1 from port 8787 upwards, skipping the status port; this also happens with `-tray-only`. An existing config is never edited and the status line to add is printed. The `ailter` task runs `serve -hide-console` (hidden switch) so no console window stays open; `uninstall` removes both tasks.
+`-status-listen` also reads `AILTER_STATUS_LISTEN`. On Windows, `install` creates a second Task Scheduler task `ailter-tray` that starts `ailter-tray`; `install -tray-only` creates or refreshes only that task. A missing config is created as the starter config (`config.StarterJSON`, also written by `init` and `install.sh`): `_default` with a commented `log` example (`// "log": {"path": ...}`, path = `-log`, else `ailter.log` in the default log directory; the `-log` directory also serves the commented `audit` example) and, with `-status-port N`, `"status_listen":"127.0.0.1:N"`, plus one named config per provider of `internal/config/starter_providers.json` (embedded; openai, anthropic, gemini, deepseek, zai, qwen, moonshot, kimi-code, mistral, xai, minimax, qwen-coding) listening on 127.0.0.1 from port 8787 upwards, skipping the status port; this also happens with `-tray-only`. An existing config is never edited and the status line to add is printed. The `ailter` task runs `serve -hide-console` (hidden switch) so no console window stays open; `uninstall` removes both tasks.
 
 ### 12.1 Status port and tray
 
@@ -385,10 +385,10 @@ Example run: `AILTER_MODE=dry_run ailter -config ~/.config/ailter/config.jsonc`,
 ## 13. Acceptance tests
 
 Config
-1. A file with named configs, `{"zai":{"modules":{"token":"block"}}}`, loads; the other entities run with catalogue defaults. The flat short form `{"modules":{...}}` is rejected (a top-level key is a config name; `_default` holds shared values). `-check` validates every config; `-explain` shows the origin of each value. Precedence: code < `_default` < config < env < flags.
+1. A file with named configs, `{"zai":{"modules":{"token":"block"}}}`, loads; the other entities are off because they are not listed. The flat short form `{"modules":{...}}` is rejected (a top-level key is a config name; `_default` holds shared values). `-check` validates every config; `-explain` shows the origin of each value. Precedence: code < `_default` < config < env < flags.
 2. An unknown top-level field, unknown module, unknown param, bad regex, duplicate label, or `listen: 0.0.0.0:8787` without `allow_remote` → exit 2, and the message names the field.
 3. Precedence: a flag beats env, which beats the config, which beats `_default`, which beats built-in defaults (table test).
-4. `check-config` prints the effective config, including defaults for unlisted modules.
+4. `check-config` prints the effective config; unlisted entities show action `off`. An empty `modules` (and no `custom`) prints the warning `no modules enabled, nothing is filtered`.
 
 Detection (in `internal/modules`, table-driven, expected output strings)
 5. All current `TestRedact` cases pass unchanged.
@@ -400,7 +400,7 @@ Detection (in `internal/modules`, table-driven, expected output strings)
 11. `AIzaSyA-1234567890abcdefghijklmnopqrstu` → `[TOKEN_1]`; a Telegram bot token → `[TOKEN_1]`.
 12. `const token = req.headers.authorization` unchanged; `token = "abc123xyz789"` → value redacted.
 13. `AbstractSingletonProxyFactoryBeanImpl` unchanged; `AAAAAAAAAAAAAAAAAAAAAAAA` unchanged (entropy).
-14. A git SHA (40 hex) and a UUID unchanged by default; a UUID with `exclude: []` → its 12-digit tail is `[PHONE_1]`.
+14. A git SHA (40 hex) and a UUID unchanged by default; a UUID with `exclude: []` and `phone` listed → its 12-digit tail is `[PHONE_1]`.
 15. Custom literal `Acme Corp` matches `acme corp` and does not match `AcmeCorporation`.
 
 Resolution and placeholders
@@ -453,7 +453,7 @@ Each step builds and passes `go test ./...` before the next one starts.
 
 ## 15. Decisions to confirm (historical, all resolved as listed)
 Each item is local to its section; changing one only changes that section and its tests.
-1. Unlisted modules take the catalogue default (on). This changes current behaviour (4.2).
+1. Unlisted modules are off: an entity is active only when listed (4.2). Earlier versions switched them on.
 2. `thinking`/`signature` are opaque: not redacted, not restored (6.2, 7).
 3. Placeholders are numbered per request, with no cross-request vault (5.5).
 4. RU IDs need context words; without them the numbers fall back to `phone` (5.1).
@@ -461,5 +461,5 @@ Each item is local to its section; changing one only changes that section and it
 6. There is no fail-open option (8).
 7. `uuid` and `hex_hash` are excluded by default; 32-hex strings are not excluded (they may be API keys) (5.1).
 8. `min_entropy` 3.0 and `skip_base64_min` 256 need tuning against a real traffic corpus (5.4, 6.2).
-9. `ip` is on by default for public addresses only (5.1).
+9. `ip`, when listed, handles public addresses only (5.1).
 10. The error body shape changes (8).

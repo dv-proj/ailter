@@ -100,7 +100,7 @@ func (r *reloadRig) send() string {
 
 func oneConfig(extra string) func(up, status string) string {
 	return func(up, status string) string {
-		return fmt.Sprintf(`{"a":{"listen":"127.0.0.1:0","upstream":%q,"status_listen":%q%s}}`, up, status, extra)
+		return fmt.Sprintf(`{"a":{`+modEmail+`,"listen":"127.0.0.1:0","upstream":%q,"status_listen":%q%s}}`, up, status, extra)
 	}
 }
 
@@ -217,7 +217,7 @@ func TestRunReload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCT, gotMethod = r.Header.Get("Content-Type"), r.Method
 		_ = json.NewEncoder(w).Encode(wire.Reload{Applied: []string{"a", "b"},
-			RestartNeeded: []wire.RestartEntry{{Config: "a", Fields: []string{keyListen, "log.path"}}, {Fields: []string{keyStatusListen}}}})
+			RestartNeeded: []wire.RestartEntry{{Config: "a", Fields: []string{keyListen, keyLogPath}}, {Fields: []string{keyStatusListen}}}})
 	}))
 	defer srv.Close()
 	code, out, errs := runCLI(t, "", nil, cmdReload, flagStatus, srv.URL)
@@ -375,12 +375,12 @@ func TestReloadAppliesNetworkBind(t *testing.T) {
 }
 
 // A reload keeps the fingerprint function: the same value gets the same fp
-// before and after it, with log.replacements on and audit.fingerprint off.
+// before and after it, with audit.replacements on and audit.fingerprint off.
 func TestReloadKeepsFingerprint(t *testing.T) {
 	dir := t.TempDir()
-	auditPath := filepath.Join(dir, auditFileName)
-	extra := fmt.Sprintf(`,"log":{"path":%q,"replacements":true},"audit":{"path":%q,"detail":true}`,
-		filepath.ToSlash(filepath.Join(dir, logFileName)), filepath.ToSlash(auditPath))
+	auditDir := filepath.Join(dir, auditDirName)
+	extra := fmt.Sprintf(`,"log":{"path":%q},"audit":{"path":%q,"detail":true,"replacements":true}`,
+		filepath.ToSlash(filepath.Join(dir, logFileName)), filepath.ToSlash(auditDir))
 	r := newReloadRig(t, oneConfig(extra))
 	r.send()
 	r.write(oneConfig(extra+`,"allow":["nobody@b.com"]`)(r.up, r.statusAddr))
@@ -391,7 +391,7 @@ func TestReloadKeepsFingerprint(t *testing.T) {
 		t.Fatalf("after reload: %q", got)
 	}
 	var fps []string
-	for _, line := range strings.Split(strings.TrimSpace(readTestFile(t, auditPath)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(readTestFile(t, config.AuditFile(auditDir))), "\n") {
 		var rec struct{ Items []auditedItem }
 		if err := json.Unmarshal([]byte(line), &rec); err != nil || len(rec.Items) != 1 {
 			t.Fatalf("audit %q: %v", line, err)

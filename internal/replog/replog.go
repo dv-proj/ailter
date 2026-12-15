@@ -1,5 +1,5 @@
 // Package replog writes the replacements file: one line per replaced value,
-// with the original value in clear text. It is opt-in (log.replacements) and
+// with the original value in clear text. It is opt-in (audit.replacements) and
 // the file is as sensitive as the requests themselves.
 package replog
 
@@ -36,8 +36,8 @@ type Writer struct {
 	seen map[[sha256.Size]byte]struct{}
 }
 
-// New opens (or creates, mode 0600) the replacements file with the rotation of
-// the log. fp fingerprints the values; nil makes a new random key, so the
+// New opens (or creates, mode 0600) the replacements file; maxMB and keep are
+// its rotation. fp fingerprints the values; nil makes a new random key, so the
 // codes match the audit "fp" only when the audit writer's function is passed.
 // An empty path returns nil.
 func New(path string, maxMB, keep int, fp func(string) string) (*Writer, error) {

@@ -14,12 +14,13 @@ import (
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/testcfg"
 )
 
 // optionsFor builds the engine-level proxy options of a config text.
 func optionsFor(t *testing.T, cfg string, up *url.URL) proxy.Options {
 	t.Helper()
-	c, err := config.Parse([]byte(cfg))
+	c, err := config.Parse([]byte(testcfg.AllModules(cfg)))
 	if err != nil {
 		t.Fatal(err)
 	}

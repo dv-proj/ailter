@@ -257,9 +257,7 @@ type serveEnv struct {
 	audits    map[string]*audit.Writer
 	auditSets map[string]config.AuditConfig
 	repls     map[string]*replog.Writer // by replacements file path
-	replSets  map[string]config.LogConfig
 	closers   []func()
-	fpShared  func(string) string // process-wide fingerprint for configs with log.replacements but no audit fingerprint
 
 	statusLog       *slog.Logger // process-level logger (log settings of the first config), no config attribute
 	statusLogToFile bool
@@ -302,68 +300,48 @@ func (e *serveEnv) logWriter(cfg *config.Config, named bool) (*slog.Logger, *ser
 	return log, nil
 }
 
-// auditWriter returns the audit writer of cfg. It opens cfg.Audit.Path on
-// first use; a shared path with different rotation settings only warns.
+// auditWriter returns the audit writer of cfg. It opens the audit file in
+// cfg.Audit.Path (created when missing) on first use; a shared file with
+// different settings only warns.
 func (e *serveEnv) auditWriter(cfg *config.Config, log *slog.Logger) (*audit.Writer, *serveFail) {
-	if aw, ok := e.audits[cfg.Audit.Path]; ok {
-		if p := e.auditSets[cfg.Audit.Path]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint {
-			log.Warn("audit.path is shared: max_mb/detail/fingerprint of the first config apply", vocab.LogPath, cfg.Audit.Path)
+	file := config.AuditFile(cfg.Audit.Path)
+	if aw, ok := e.audits[file]; ok {
+		if p := e.auditSets[file]; p.MaxMB != cfg.Audit.MaxMB || p.Detail != cfg.Audit.Detail || p.Fingerprint != cfg.Audit.Fingerprint || p.Replacements != cfg.Audit.Replacements {
+			log.Warn("audit.path is shared: max_mb/detail/fingerprint/replacements of the first config apply", vocab.LogPath, cfg.Audit.Path)
 		}
 		return aw, nil
 	}
-	aw, err := audit.New(cfg.Audit.Path, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint)
+	aw, err := audit.New(file, cfg.Audit.MaxMB, cfg.Audit.Detail, cfg.Audit.Fingerprint || cfg.Audit.Replacements)
 	if err != nil {
 		log.Error("audit", vocab.LogErr, err)
 		return nil, &serveFail{code: exitRuntime}
 	}
 	e.closers = append(e.closers, func() { aw.Close() })
-	e.audits[cfg.Audit.Path] = aw
-	e.auditSets[cfg.Audit.Path] = cfg.Audit
+	e.audits[file] = aw
+	e.auditSets[file] = cfg.Audit
 	return aw, nil
 }
 
-// fingerprint returns the fingerprint function of cfg: the audit writer's when
-// it has one, else (with log.replacements on) one process-wide function made on
-// first use, so audit items and the replacements file carry the same code and a
-// reload keeps it. nil means no fingerprints.
-func (e *serveEnv) fingerprint(cfg *config.Config, aw *audit.Writer, log *slog.Logger) (func(string) string, *serveFail) {
-	if fp := aw.FingerprintFunc(); fp != nil || !cfg.Log.Replacements {
-		return fp, nil
-	}
-	if e.fpShared == nil {
-		fp, err := audit.NewFingerprint()
-		if err != nil {
-			log.Error("fingerprint", vocab.LogErr, err)
-			return nil, &serveFail{code: exitRuntime}
-		}
-		e.fpShared = fp
-	}
-	return e.fpShared, nil
-}
-
 // replacementsWriter returns the replacements writer of cfg, or nil when
-// log.replacements is off. The file is named after log.path (the same rotation
-// settings); a path shared by several configs is opened once and the first
-// config's settings apply. fp is the fingerprint function of the unit.
+// audit.replacements is off. The file is audit.replacements.jsonl in the audit
+// directory and rotates like the audit file (audit.max_mb, audit.Keep); the
+// writer is shared by the configs that share the directory. fp is the
+// fingerprint function of the audit writer, so the codes of both files match.
 func (e *serveEnv) replacementsWriter(cfg *config.Config, fp func(string) string, log *slog.Logger) (*replog.Writer, *serveFail) {
-	if !cfg.Log.Replacements {
+	if !cfg.Audit.Replacements {
 		return nil, nil
 	}
-	path := config.ReplacementsPath(cfg.Log.Path)
-	if rw, ok := e.repls[path]; ok {
-		if p := e.replSets[path]; p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
-			log.Warn("log.path is shared: max_mb/keep of the first config apply to the replacements file", vocab.LogPath, path)
-		}
+	file := config.ReplacementsFile(cfg.Audit.Path)
+	if rw, ok := e.repls[file]; ok {
 		return rw, nil
 	}
-	rw, err := replog.New(path, cfg.Log.MaxMB, cfg.Log.Keep, fp)
+	rw, err := replog.New(file, cfg.Audit.MaxMB, audit.Keep, fp)
 	if err != nil {
-		log.Error("log.replacements", vocab.LogErr, err)
+		log.Error(config.KeyAuditReplacements, vocab.LogErr, err)
 		return nil, &serveFail{code: exitRuntime}
 	}
 	e.closers = append(e.closers, func() { _ = rw.Close() })
-	e.repls[path] = rw
-	e.replSets[path] = cfg.Log
+	e.repls[file] = rw
 	return rw, nil
 }
 
@@ -380,10 +358,7 @@ func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveCo
 	if f != nil {
 		return serveUnit{}, liveConfig{}, f
 	}
-	fp, f := env.fingerprint(cfg, aw, log)
-	if f != nil {
-		return serveUnit{}, liveConfig{}, f
-	}
+	fp := aw.FingerprintFunc()
 	rw, f := env.replacementsWriter(cfg, fp, log)
 	if f != nil {
 		return serveUnit{}, liveConfig{}, f
@@ -507,7 +482,6 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 		audits:    map[string]*audit.Writer{},
 		auditSets: map[string]config.AuditConfig{},
 		repls:     map[string]*replog.Writer{},
-		replSets:  map[string]config.LogConfig{},
 	}
 	defer func() {
 		for _, c := range env.closers {

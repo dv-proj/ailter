@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,11 +9,13 @@ import (
 
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/mode"
+	"github.com/dv-proj/ailter/internal/modules"
+	"github.com/dv-proj/ailter/internal/testcfg"
 )
 
 // Acceptance 1.
 func TestOldFormat(t *testing.T) {
-	c, err := config.Parse([]byte(`{"upstream":"https://api.z.ai","modules":{"token":"block"}}`))
+	c, err := config.Parse([]byte(testcfg.AllModules(`{"upstream":"https://api.z.ai","modules":{"token":"block"}}`)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,13 +41,13 @@ func TestInvalid(t *testing.T) {
 		{`{"modules":{"phone":"maybe"}}`, "modules.phone.action"},
 		{`{"modules":{"phone":{"priority":0}}}`, "modules.phone.priority"},
 		{`{"modules":{"phone":{"label":"bad label"}}}`, "modules.phone.label"},
-		{`{"modules":{"phone":{"label":"EMAIL"}}}`, "duplicate label"},
+		{`{"modules":{"phone":{"label":"EMAIL"},"email":"redact"}}`, "duplicate label"},
 		{`{"custom":[{"name":"a_b","patterns":["("]}]}`, "custom[0]"},
 		{`{"custom":[{"name":"x1","patterns":["a*"]}]}`, "empty string"},
 		{`{"custom":[{"name":"x1"}]}`, "custom[0]"},
 		{`{"custom":[{"name":"phone","literals":["a"]}]}`, "built-in"},
 		{`{"custom":[{"name":"ab","literals":["a"]},{"name":"ab","literals":["b"]}]}`, "duplicate custom"},
-		{`{"custom":[{"name":"ab","label":"PHONE","literals":["a"]}]}`, "duplicate label"},
+		{`{"modules":{"phone":"redact"},"custom":[{"name":"ab","label":"PHONE","literals":["a"]}]}`, "duplicate label"},
 		{`{"allow":["re:("]}`, "allow[0]"},
 		{`{"exclude":["nothing"]}`, "exclude[0]"},
 		{`{"listen":"0.0.0.0:8787"}`, keyListen},
@@ -71,8 +74,9 @@ func TestInvalid(t *testing.T) {
 		{`{"log":{"max_mb":0}}`, "log.max_mb"},
 		{`{"log":{"keep":0}}`, "log.keep"},
 		{`{"log":{"keep":21}}`, "log.keep"},
-		{`{"log":{"replacements":true}}`, config.KeyLogReplacements},
-		{`{"log":{"replacements":true,"path":""}}`, config.KeyLogReplacements},
+		{`{"audit":{"replacements":true}}`, config.KeyAuditReplacements},
+		{`{"audit":{"replacements":true,"path":""}}`, config.KeyAuditReplacements},
+		{`{"log":{"replacements":true,"path":"/l/ailter.log"}}`, "replacements"}, // moved to audit, no alias
 		{`{"network":{"proxy":"ftp://h:21"}}`, keyNetworkProxy},
 		{`{"network":{"proxy":"h:3128"}}`, keyNetworkProxy},
 		{`{"network":{"proxy":"http://"}}`, keyNetworkProxy},
@@ -182,7 +186,7 @@ func TestNetwork(t *testing.T) {
 		t.Errorf("unparsable ca_file: %v", err)
 	}
 	for _, p := range []string{"none", "http://127.0.0.1:3128", "socks5h://u:p@127.0.0.1:1080"} {
-		c, err := config.Parse([]byte(`{"network":{"proxy":"` + p + `","bind":"wg0"}}`))
+		c, err := config.Parse([]byte(`{"modules":{"email":"redact"},"network":{"proxy":"` + p + `","bind":"wg0"}}`))
 		if err != nil {
 			t.Errorf(fmtNameErr, p, err)
 			continue
@@ -195,7 +199,7 @@ func TestNetwork(t *testing.T) {
 	if c, err := config.Parse([]byte(`{"network":{"bind":"Ethernet 2"}}`)); err != nil || c.Network.Proxy != valEnv {
 		t.Errorf("partial: %v", err)
 	}
-	c, err = config.Parse([]byte(`{"network":{"proxy":"http://bob:hunter2@proxy.corp:3128"}}`))
+	c, err = config.Parse([]byte(`{"modules":{"email":"redact"},"network":{"proxy":"http://bob:hunter2@proxy.corp:3128"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +218,7 @@ func TestNetwork(t *testing.T) {
 		t.Errorf("effective lacks network defaults:\n%s", out)
 	}
 	// http with credentials to loopback: no warning.
-	if c, err := config.Parse([]byte(`{"network":{"proxy":"http://bob:pw@localhost:3128"}}`)); err != nil || len(c.Warnings()) != 0 {
+	if c, err := config.Parse([]byte(`{"modules":{"email":"redact"},"network":{"proxy":"http://bob:pw@localhost:3128"}}`)); err != nil || len(c.Warnings()) != 0 {
 		t.Errorf("loopback: %v %v", err, c.Warnings())
 	}
 }
@@ -411,43 +415,105 @@ func TestStatusShutdownShared(t *testing.T) {
 	}
 }
 
-func TestReplacementsPath(t *testing.T) {
+func TestAuditFiles(t *testing.T) {
 	d := filepath.Join("home", "me", "state")
-	const stem = "ailter" // the file name without the extension
-	for _, c := range []struct{ in, want string }{
-		{filepath.Join(d, stem+".log"), filepath.Join(d, stem+".replacements.log")},
-		{filepath.Join(d, stem), filepath.Join(d, stem+".replacements")},
-		{filepath.Join(d, "my.app.log"), filepath.Join(d, "my.app.replacements.log")},
-		{filepath.Join("dir.d", stem), filepath.Join("dir.d", stem+".replacements")},
-		{stem + ".txt", stem + ".replacements.txt"},
-		{"", ""},
-	} {
-		if got := config.ReplacementsPath(c.in); got != c.want {
-			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+	if got, want := config.AuditFile(d), filepath.Join(d, config.AuditFileName); got != want {
+		t.Errorf("audit file %q, want %q", got, want)
+	}
+	if got, want := config.ReplacementsFile(d), filepath.Join(d, config.ReplacementsFileName); got != want {
+		t.Errorf("replacements file %q, want %q", got, want)
+	}
+	if config.AuditFile("") != "" || config.ReplacementsFile("") != "" {
+		t.Error("an empty directory must give empty file names")
+	}
+}
+
+// audit.path is a directory: an existing file or a name that looks like a file is rejected.
+func TestAuditPathIsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "old.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(dir, "sub.log") // a directory may have any name
+	if err := os.Mkdir(named, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	q := func(p string) string {
+		b, _ := json.Marshal(map[string]any{"audit": map[string]string{"path": p}})
+		return string(b)
+	}
+	for _, p := range []string{filepath.Join(dir, "audit.jsonl"), filepath.Join(dir, "A.JSON"), filepath.Join(dir, "x.log"), file} {
+		_, err := config.Parse([]byte(q(p)))
+		if err == nil || !strings.Contains(err.Error(), "audit.path") || !strings.Contains(err.Error(), config.AuditFileName) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	for _, p := range []string{dir, filepath.Join(dir, "new"), named, filepath.Join(dir, "audit")} {
+		if _, err := config.Parse([]byte(q(p))); err != nil {
+			t.Errorf("%s: %v", p, err)
 		}
 	}
 }
 
-func TestLogReplacementsSetting(t *testing.T) {
+func TestAuditReplacementsSetting(t *testing.T) {
 	c, err := config.Parse([]byte(`{}`))
-	if err != nil || c.Log.Replacements {
-		t.Fatalf("default: %v %+v", err, c.Log)
+	if err != nil || c.Audit.Replacements {
+		t.Fatalf("default: %v %+v", err, c.Audit)
 	}
-	c, err = config.Parse([]byte(`{"log":{"path":"/l/ailter.log","replacements":true}}`))
-	if err != nil || !c.Log.Replacements {
-		t.Fatalf("on: %v %+v", err, c.Log)
+	c, err = config.Parse([]byte(`{"audit":{"path":"/l/audit","replacements":true}}`))
+	if err != nil || !c.Audit.Replacements {
+		t.Fatalf("on: %v %+v", err, c.Audit)
 	}
 	vals, err := c.Explain()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range vals {
-		if v.Path == config.KeyLogReplacements {
+		if v.Path == config.KeyAuditReplacements {
 			if v.Value != "true" {
 				t.Errorf("explain value %q", v.Value)
 			}
 			return
 		}
 	}
-	t.Error("log.replacements is not in the explain output")
+	t.Error("audit.replacements is not in the explain output")
+}
+
+// An entity is active only when "modules" lists it; custom entities do not need the list.
+func TestModulesOffUntilListed(t *testing.T) {
+	c, err := config.Parse([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := c.Warnings(); len(w) != 1 || !strings.Contains(w[0], "no modules enabled") {
+		t.Errorf("empty config: warnings %v", w)
+	}
+	e, _ := c.Engine(nil)
+	if n := e.Names(); strings.Contains(strings.Join(n, " "), "email") || strings.Contains(strings.Join(n, " "), "phone") {
+		t.Errorf("entities without the list: %v", n)
+	}
+	b, _ := c.Effective()
+	if strings.Count(string(b), `"action": "off"`) != len(modules.Names()) || strings.Contains(string(b), `"action": "redact"`) {
+		t.Errorf("effective: every entity must be off:\n%s", b)
+	}
+	for _, doc := range []string{
+		`{"modules":{"email":"redact"}}`,
+		`{"modules":{"phone":{"params":{"min_digits":7}}}}`, // params only: listed, so on
+		`{"custom":[{"name":"client","literals":["x"]}]}`,
+	} {
+		c, err := config.Parse([]byte(doc))
+		if err != nil || len(c.Warnings()) != 0 {
+			t.Errorf("%s: %v %v", doc, err, c.Warnings())
+		}
+	}
+	c, _ = config.Parse([]byte(`{"modules":{"email":"off"}}`)) // listed as off: still nothing
+	if w := c.Warnings(); len(w) != 1 {
+		t.Errorf("only off: warnings %v", w)
+	}
+	// phone defaults: 9 digits
+	c, _ = config.Parse([]byte(`{"modules":{"phone":"redact"}}`))
+	if b, _ := c.Effective(); !strings.Contains(string(b), `"min_digits": 9`) {
+		t.Errorf("phone default:\n%s", b)
+	}
 }

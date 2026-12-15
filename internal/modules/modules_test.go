@@ -8,14 +8,12 @@ import (
 	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/filter"
 	"github.com/dv-proj/ailter/internal/modules"
+	"github.com/dv-proj/ailter/internal/testcfg"
 )
 
 func engine(t *testing.T, cfg string) *filter.Engine {
 	t.Helper()
-	if cfg == "" {
-		cfg = "{}"
-	}
-	c, err := config.Parse([]byte(cfg))
+	c, err := config.Parse([]byte(testcfg.AllModules(cfg)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +49,10 @@ func TestRedact(t *testing.T) {
 		{cardText, "card [CARD_1]"},
 		{"order 1234567890123", "order [PHONE_1]"}, // fails Luhn, still 6+ digits
 		{"version 1.2.3 on 12345", "version 1.2.3 on 12345"},
-		{"tel 12-34-56", "tel [PHONE_1]"},
-		{"date 2026-12-11", "date [PHONE_1]"},
+		{"tel 12-34-56", "tel 12-34-56"}, // fewer than 9 digits
+		{"date 2026-12-11", "date 2026-12-11"},
+		{"+7 912.345.67.89", "+7 912.345.67.89"}, // a dot does not join digits
+		{"+7 912 345-67-89", phoneMasked},
 		{idLongText, idLongMasked},
 		{"id aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH end", idLongMasked},
 		{"id a1b2c3d4e5f6g7h8i9j0k1 end", idLongMasked},
@@ -94,9 +94,9 @@ func TestIBAN(t *testing.T) {
 func TestRUIDs(t *testing.T) {
 	run(t, "", []tc{
 		{"ИНН 7707083893", "ИНН [INN_1]"},
-		{"7707083893", "[PHONE_1]"},
+		{"7707083893", phoneMasked},
 		{"СНИЛС 112-233-445 95", "СНИЛС [SNILS_1]"},
-		{"112-233-445 95", "[PHONE_1]"},
+		{"112-233-445 95", phoneMasked},
 		{"паспорт 45 04 123456", "паспорт [PASSPORT_1]"},
 		{"ИНН 7707083894", "ИНН [PHONE_1]"}, // bad checksum
 		{"ИНН физлица 500100732259", "ИНН физлица [INN_1]"},
@@ -192,7 +192,7 @@ func TestCustom(t *testing.T) {
 // Acceptance 16, 17.
 func TestResolution(t *testing.T) {
 	run(t, "", []tc{
-		{"192.168.1.10 555-1234", "192.168.1.10 [PHONE_1]"},
+		{"192.168.1.10 555-123-4567", "192.168.1.10 [PHONE_1]"},
 		{cardText, "card [CARD_1]"},
 	})
 }
@@ -205,13 +205,13 @@ func TestAllow(t *testing.T) {
 	})
 	run(t, `{"allow":["support@mycompany.com"],"modules":{"phone":{"allow":["8 800 100 20 30"]}}}`, []tc{
 		{"Support@MyCompany.com other@x.org", "Support@MyCompany.com [EMAIL_1]"},
-		{"8-800-100-20-30 and 1234567", "8-800-100-20-30 and [PHONE_1]"},
+		{"8-800-100-20-30 and 1234567890", "8-800-100-20-30 and [PHONE_1]"},
 	})
 }
 
 func TestPriorityOverride(t *testing.T) {
 	run(t, `{"modules":{"phone":{"priority":99}}}`, []tc{{cardText, "card [PHONE_1]"}})
-	run(t, `{"modules":{"phone":{"label":"TEL"},"email":"off"}}`, []tc{{"a@b.com 123456", "a@b.com [TEL_1]"}})
+	run(t, `{"modules":{"phone":{"label":"TEL"},"email":"off"}}`, []tc{{"a@b.com 123456789", "a@b.com [TEL_1]"}})
 	run(t, `{"modules":{"phone":{"params":{"min_digits":7}}}}`, []tc{{"123456 x 1234567", "123456 x [PHONE_1]"}})
 }
 

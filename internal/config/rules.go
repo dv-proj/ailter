@@ -64,12 +64,18 @@ func (c *Config) build() error {
 		rb.rules = append(rb.rules, filter.Rule{Mod: m, Action: filter.ActionPass, Priority: modules.ExclusionPriority})
 	}
 	c.rules, c.opts = rb.rules, rb.opts
+	if !slices.ContainsFunc(rb.rules, func(r filter.Rule) bool { return r.Action != filter.ActionPass }) {
+		c.warnings = append(c.warnings, warnNothingFiltered)
+	}
 	// Fail early on engine-level problems (placeholder, labels).
 	if _, err := filter.NewEngine(rb.rules, rb.opts); err != nil {
 		return fmt.Errorf(errConfigFmt, err)
 	}
 	return nil
 }
+
+// warnNothingFiltered is the warning of a config with no active entity.
+const warnNothingFiltered = `no modules enabled, nothing is filtered: list entities in "modules" (for example "email": "redact") or add custom entities`
 
 // ruleBuilder collects the filter rules of the built-in and custom entities
 // while build() validates them.
@@ -120,7 +126,7 @@ func (rb *ruleBuilder) buildModules() error {
 	c := rb.c
 	for _, spec := range modules.Catalogue() {
 		f := "modules." + string(spec.Name)
-		mc := c.Modules[string(spec.Name)]
+		mc, listed := c.Modules[string(spec.Name)]
 		act := mc.Action
 		if act == "" {
 			act = spec.Action
@@ -141,7 +147,7 @@ func (rb *ruleBuilder) buildModules() error {
 		if err != nil {
 			return fmt.Errorf("config: %s.params: %v", f, err)
 		}
-		if act == filter.ActionOff {
+		if act == filter.ActionOff || !listed { // an entity that is not listed is off
 			continue
 		}
 		if err := rb.claim(f+".label", label, string(spec.Name)); err != nil {

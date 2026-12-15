@@ -215,6 +215,7 @@ if ($autostart) {
   }
 }
 if (-not $configDone) {
+  # -log only names the file in the commented "log" example of the starter (its directory is audit.path in the "audit" example)
   # A plain install also leaves the starter config (like install.sh); an existing one is kept
   $initArgs = @('init', '-log', (Join-Path $env:LOCALAPPDATA 'ailter\ailter.log')) + @(Get-ConfigArgs $false)
   & $exe @initArgs

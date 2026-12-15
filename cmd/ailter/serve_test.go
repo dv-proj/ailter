@@ -33,9 +33,9 @@ func TestServeAllTwoConfigs(t *testing.T) {
 	defer up.Close()
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
-	auditPath := filepath.ToSlash(filepath.Join(dir, auditFileName))
-	body := fmt.Sprintf(`{"_default":{"status_listen":"off","upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
-		"a":{"listen":"127.0.0.1:0"},"b":{"listen":"127.0.0.1:0"}}`, up.URL, logPath, auditPath)
+	auditDir := filepath.ToSlash(filepath.Join(dir, auditDirName))
+	body := fmt.Sprintf(`{"_default":{`+modEmail+`,"status_listen":"off","upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
+		"a":{"listen":"127.0.0.1:0"},"b":{"listen":"127.0.0.1:0"}}`, up.URL, logPath, auditDir)
 	cfgFile := filepath.Join(dir, cfgJSONName)
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestServeAllTwoConfigs(t *testing.T) {
 type auditedItem struct{ PH, FP string }
 
 // serveOneMail runs serveAll with an audit file (detail on) and the given
-// log.replacements and audit.fingerprint settings, sends the same message twice
+// audit.replacements and audit.fingerprint settings, sends the same message twice
 // and returns the audit items of the first record and the replacements file
 // (empty when it was not written).
 func serveOneMail(t *testing.T, replacements, fingerprint bool) (items []auditedItem, replFile string) {
@@ -101,9 +101,9 @@ func serveOneMail(t *testing.T, replacements, fingerprint bool) (items []audited
 	defer up.Close()
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
-	auditPath := filepath.Join(dir, auditFileName)
-	cfgFile := writeCfg(t, fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"upstream":%q,"log":{"path":%q,"replacements":%t},"audit":{"path":%q,"detail":true,"fingerprint":%t}}}`,
-		addrEphemeral, up.URL, logPath, replacements, filepath.ToSlash(auditPath), fingerprint))
+	auditDir := filepath.Join(dir, auditDirName)
+	cfgFile := writeCfg(t, fmt.Sprintf(`{"a":{`+modEmail+`,"status_listen":"off","listen":%q,"upstream":%q,"log":{"path":%q},"audit":{"path":%q,"detail":true,"fingerprint":%t,"replacements":%t}}}`,
+		addrEphemeral, up.URL, logPath, filepath.ToSlash(auditDir), fingerprint, replacements))
 	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -131,11 +131,11 @@ func serveOneMail(t *testing.T, replacements, fingerprint bool) (items []audited
 	cancel()
 	<-done
 	var rec struct{ Items []auditedItem }
-	first, _, _ := strings.Cut(readTestFile(t, auditPath), "\n")
+	first, _, _ := strings.Cut(readTestFile(t, config.AuditFile(auditDir)), "\n")
 	if err := json.Unmarshal([]byte(first), &rec); err != nil || len(rec.Items) != 1 {
 		t.Fatalf("audit %q: %v", first, err)
 	}
-	rpath := config.ReplacementsPath(logPath)
+	rpath := config.ReplacementsFile(auditDir)
 	if replacements {
 		if st, err := os.Stat(rpath); err != nil || (runtime.GOOS != osWindows && st.Mode().Perm() != 0o600) {
 			t.Errorf("mode %v %v", st, err)
@@ -150,7 +150,7 @@ func serveOneMail(t *testing.T, replacements, fingerprint bool) (items []audited
 	return rec.Items, replFile
 }
 
-// log.replacements: the file is named after the log; its codes are the fp of
+// audit.replacements: the file is named after the audit file; its codes are the fp of
 // the audit items, with and without audit.fingerprint, and each item names the
 // placeholder of its line. Both off: no fp.
 func TestServeAllReplacements(t *testing.T) {
@@ -182,7 +182,7 @@ func readTestFile(t *testing.T, path string) string {
 }
 
 // The starter with every example switched on is accepted by serve -check; the
-// replacements setting needs the log path.
+// replacements setting needs the audit path.
 func TestServeCheckStarterAndReplacements(t *testing.T) {
 	on := regexp.MustCompile(`(?m)^(\s*)// ((?:"|\{|\}|\]| ).*)$`)
 	for _, logPath := range []string{filepath.ToSlash(filepath.Join(t.TempDir(), logFileName)), ""} {
@@ -195,9 +195,9 @@ func TestServeCheckStarterAndReplacements(t *testing.T) {
 			t.Errorf("replacements true with log %q: %d %s", logPath, code, stderr)
 		}
 	}
-	code, _, stderr := runCLI(t, "", nil, cmdServe, flagCheck, flagConfig, writeCfg(t, `{"a":{"log":{"replacements":true}}}`))
-	if code != exitConfig || !strings.Contains(stderr, config.KeyLogReplacements) {
-		t.Errorf("replacements without a log path: %d %s", code, stderr)
+	code, _, stderr := runCLI(t, "", nil, cmdServe, flagCheck, flagConfig, writeCfg(t, `{"a":{"audit":{"replacements":true}}}`))
+	if code != exitConfig || !strings.Contains(stderr, config.KeyAuditReplacements) {
+		t.Errorf("replacements without an audit path: %d %s", code, stderr)
 	}
 }
 
@@ -211,7 +211,7 @@ func TestServeAllListenFailureLogged(t *testing.T) {
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
 	cfgFile := filepath.Join(dir, cfgJSONName)
 	body := fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
-		l.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, auditFileName)))
+		l.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, auditDirName)))
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +226,9 @@ func TestServeAllListenFailureLogged(t *testing.T) {
 	lg, _ := os.ReadFile(logPath)
 	if strings.Contains(string(lg), startedMsg) || !strings.Contains(string(lg), keyListen) {
 		t.Errorf(fmtLog, lg)
+	}
+	if !strings.Contains(string(lg), "no modules enabled") { // this config lists no entity: warned at start
+		t.Errorf("no warning about empty modules:\n%s", lg)
 	}
 }
 
@@ -283,14 +286,14 @@ func TestScanFileAndJSONNoPath(t *testing.T) {
 	if err := os.WriteFile(f, []byte("mail ivan@example.com"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := runCLI(t, "", nil, cmdScan, f)
+	code, out, _ := runCLI(t, "", nil, cmdScan, flagConfig, writeCfg(t, cfgEmailPhone), f)
 	if code != 0 || out != mailMasked {
 		t.Errorf("file: %d %q", code, out)
 	}
 	if code, _, _ := runCLI(t, "", nil, cmdScan, filepath.Join(t.TempDir(), missingName)); code != exitRuntime {
 		t.Errorf("missing file: %d", code)
 	}
-	_, _, errs := runCLI(t, "not json ivan@example.com", nil, cmdScan, "-json")
+	_, _, errs := runCLI(t, "not json ivan@example.com", nil, cmdScan, flagConfig, writeCfg(t, cfgEmailPhone), "-json")
 	for _, l := range strings.Split(errs, "\n")[1:] {
 		if strings.Contains(l, "email") && !strings.Contains(l, " -  ") {
 			t.Errorf("path column: %q", l)
@@ -381,9 +384,9 @@ func TestServeAllStatusEndpoint(t *testing.T) {
 	dir := t.TempDir()
 	statusAddr := freeAddr(t)
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
-	body := fmt.Sprintf(`{"_default":{"status_listen":%q,"upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
+	body := fmt.Sprintf(`{"_default":{`+modEmail+`,"status_listen":%q,"upstream":%q,"log":{"path":%q},"audit":{"path":%q}},
 		"a":{"listen":"127.0.0.1:0"},"b":{"listen":"127.0.0.1:0","mode":"dry_run","modules":{"token":"block"}}}`,
-		statusAddr, strings.Replace(up.URL, httpScheme, "http://user:pw@", 1), logPath, filepath.ToSlash(filepath.Join(dir, auditFileName)))
+		statusAddr, strings.Replace(up.URL, httpScheme, "http://user:pw@", 1), logPath, filepath.ToSlash(filepath.Join(dir, auditDirName)))
 	cfgFile := filepath.Join(dir, cfgJSONName)
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -460,8 +463,8 @@ func TestServeAllStatusPortBusy(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
 	cfgFile := filepath.Join(dir, cfgJSONName)
-	body := fmt.Sprintf(`{"a":{"listen":"127.0.0.1:0","upstream":%q,"status_listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
-		up.URL, busy.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, auditFileName)))
+	body := fmt.Sprintf(`{"a":{`+modEmail+`,"listen":"127.0.0.1:0","upstream":%q,"status_listen":%q,"log":{"path":%q},"audit":{"path":%q}}}`,
+		up.URL, busy.Addr().String(), logPath, filepath.ToSlash(filepath.Join(dir, auditDirName)))
 	if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
