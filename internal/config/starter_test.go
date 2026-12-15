@@ -174,7 +174,7 @@ func TestStarterDefaultsAreInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := all[0]
-	if len(c.Allow) != 0 || len(c.Custom) != 0 || len(c.Modules) != 1 || c.Audit.Path != "" || c.Mode != mode.Enforce {
+	if len(c.Allow) != 0 || len(c.Custom) != 0 || len(c.Modules) != liveEntities || c.Audit.Path != "" || c.Mode != mode.Enforce {
 		t.Errorf("commented examples leaked: %+v", c)
 	}
 }
@@ -201,7 +201,13 @@ func loadStarterText(t *testing.T, text []byte) (*config.Config, error) {
 	return all[0], nil
 }
 
-// The starter loads as is with only the email entity on, and every other entity
+// liveEntities is how many entities the starter switches on: email and token.
+const liveEntities = 2
+
+// isStarterLive reports whether the starter has the entity as a live line.
+func isStarterLive(n modules.EntityName) bool { return n == modules.Email || n == modules.Token }
+
+// The starter loads as is with only email and token on, and every other entity
 // line works switched on alone: the "modules" wrapper is already live.
 func TestStarterUncommentOneEntity(t *testing.T) {
 	text := config.StarterJSON(logPathL, 8786)
@@ -209,11 +215,16 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	if mc, ok := c.Modules[string(modules.Email)]; !ok || len(c.Modules) != 1 || mc.Action != filter.ActionRedact {
-		t.Errorf("the starter as is lists %v, want only email", c.Modules)
+	for _, n := range []modules.EntityName{modules.Email, modules.Token} {
+		if mc, ok := c.Modules[string(n)]; !ok || mc.Action != filter.ActionRedact {
+			t.Errorf("the starter as is lists %v, want %s on", c.Modules, n)
+		}
+	}
+	if len(c.Modules) != liveEntities {
+		t.Errorf("the starter as is lists %v, want only email and token", c.Modules)
 	}
 	for _, sp := range modules.Catalogue() {
-		if sp.Name == modules.Email { // the live line
+		if isStarterLive(sp.Name) { // a live line
 			continue
 		}
 		re := regexp.MustCompile(`(?m)^(\s*)// (\s+"` + regexp.QuoteMeta(string(sp.Name)) + `": .*)$`)
@@ -227,7 +238,7 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 			t.Errorf("%s alone: %v", sp.Name, err)
 			continue
 		}
-		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != 2 {
+		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != liveEntities+1 {
 			t.Errorf("%s alone: modules %v", sp.Name, c.Modules)
 		}
 	}
@@ -290,12 +301,17 @@ func TestStarterAuditPathIsAbsoluteWithoutLog(t *testing.T) {
 	}
 }
 
-// The starter has the email entity as a live line and says that entities are off until listed.
-func TestStarterEmailLiveOthersCommented(t *testing.T) {
+// The starter has the email and token entities as live lines and says that entities are off until listed.
+func TestStarterEmailTokenLiveOthersCommented(t *testing.T) {
 	text := string(config.StarterJSON("", 0))
 	live := regexp.MustCompile(`(?m)^\s*"(\w+)": \{"action"`).FindAllStringSubmatch(text, -1)
-	if len(live) != 1 || live[0][1] != string(modules.Email) {
-		t.Errorf("live entity lines %v, want only email", live)
+	if len(live) != liveEntities {
+		t.Errorf("live entity lines %v, want only email and token", live)
+	}
+	for _, l := range live {
+		if !isStarterLive(modules.EntityName(l[1])) {
+			t.Errorf("live entity line %q, want only email and token", l[1])
+		}
 	}
 	for _, bad := range []string{"default action", "on by default"} {
 		if i := strings.Index(text, bad); i >= 0 && strings.Contains(text[max(0, i-60):i+40], "entit") {

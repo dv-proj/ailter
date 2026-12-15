@@ -97,7 +97,7 @@ func StarterPorts(statusPort int) []int {
 // settings shared by every config in "_default" (the status port when
 // statusPort > 0, mode, and commented-out examples of log, allow, exclude,
 // custom, audit and other fields, and a live "modules" object with the email
-// entity on and one commented line per other entity) and one named config per
+// and token entities on and one commented line per other entity) and one named config per
 // StarterProviders entry. To switch an example on, remove the "// " in front
 // of its lines; the "modules" braces are already on.
 func StarterJSON(logPath string, statusPort int) []byte {
@@ -197,14 +197,14 @@ func starterExclude() string {
 		"    // \"exclude\": [" + strings.Join(names, ", ") + "],\n"
 }
 
-// starterLiveEntity is the one entity the starter switches on; the others are
+// starterLive lists the entities the starter switches on; the others are
 // commented examples.
-const starterLiveEntity = modules.Email
+var starterLive = map[modules.EntityName]bool{modules.Email: true, modules.Token: true}
 
 // starterModules is the "modules" part of the starter, built from the module
 // catalogue: one line per entity with its action and params (or the module's
 // ExampleParams), so a new module shows up on its own. Entities are off until
-// listed, so only starterLiveEntity is a live line; the rest are commented.
+// listed, so only the starterLive entities are live lines; the rest are commented.
 func starterModules() string {
 	var b strings.Builder
 	b.WriteString("    // Entities are off until they are listed here. Per entity: \"redact\", \"block\", \"off\", or an object\n")
@@ -212,7 +212,7 @@ func starterModules() string {
 	b.WriteString("    \"modules\": {\n")
 	for _, s := range modules.Catalogue() {
 		pre := "    //   "
-		if s.Name == starterLiveEntity {
+		if starterLive[s.Name] {
 			pre = "      "
 		}
 		fmt.Fprintf(&b, "%s// %s\n", pre, s.Doc)
