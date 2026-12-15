@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/dv-proj/ailter/internal/config"
 	"github.com/dv-proj/ailter/internal/tray"
 )
 
@@ -32,7 +34,7 @@ func TestCheckConfig(t *testing.T) {
 		{`{"a":{"modules":{"nope":"redact"}}}`, "nope"},
 		{`{"a":{"modules":{"phone":{"params":{"zzz":1}}}}}`, "zzz"},
 		{`{"a":{"custom":[{"name":"ab","patterns":["("]}]}}`, "custom[0]"},
-		{`{"a":{"modules":{"phone":{"label":"EMAIL"}}}}`, "label"},
+		{`{"a":{"modules":{"phone":{"label":"EMAIL"},"email":"redact"}}}`, "label"},
 		{`{"a":{"listen":"0.0.0.0:8787"}}`, keyListen},
 		{`{"a":{"status_listen":"0.0.0.0:8786"}}`, keyStatusListen},
 		{`{"a":{"status_listen":"127.0.0.1:1","listen":"127.0.0.1:2"},"b":{"status_listen":"127.0.0.1:3","listen":"127.0.0.1:4"}}`, "process-wide"},
@@ -43,7 +45,7 @@ func TestCheckConfig(t *testing.T) {
 		}
 	}
 	code, stdout, stderr := runCLI(t, "", nil, cmdCheckConfig, flagConfig, writeCfg(t, cfgTokenBlock))
-	if code != 0 || !strings.Contains(stdout, `"ru_snils"`) || !strings.Contains(stdout, `"min_digits": 6`) {
+	if code != 0 || !strings.Contains(stdout, `"ru_snils"`) || !strings.Contains(stdout, `"min_digits": 9`) {
 		t.Errorf("code %d stdout %s stderr %s", code, stdout, stderr)
 	}
 	// the config path from the environment, and an invalid flag in serve
@@ -79,14 +81,15 @@ func TestServeCheck(t *testing.T) {
 }
 
 func TestScan(t *testing.T) {
-	code, stdout, stderr := runCLI(t, "a\nmail ivan@example.com tel +7 916 123-45-67\n", nil, cmdScan)
+	scanCfg := writeCfg(t, cfgEmailPhone)
+	code, stdout, stderr := runCLI(t, "a\nmail ivan@example.com tel +7 916 123-45-67\n", nil, cmdScan, flagConfig, scanCfg)
 	if code != 0 || stdout != "a\nmail [EMAIL_1] tel [PHONE_1]\n" {
 		t.Errorf("code %d stdout %q", code, stdout)
 	}
 	if !strings.Contains(stderr, "email") || !strings.Contains(stderr, "2:6") || strings.Contains(stderr, "ivan") {
 		t.Errorf("table:\n%s", stderr)
 	}
-	_, _, stderr = runCLI(t, "mail ivan@example.com", nil, cmdScan, "-show")
+	_, _, stderr = runCLI(t, "mail ivan@example.com", nil, cmdScan, flagConfig, scanCfg, "-show")
 	if !strings.Contains(stderr, "ivan@example.com") {
 		t.Errorf("-show:\n%s", stderr)
 	}
@@ -95,7 +98,7 @@ func TestScan(t *testing.T) {
 	if code != 3 {
 		t.Errorf("block exit code %d", code)
 	}
-	code, stdout, stderr = runCLI(t, `{"messages":[{"content":"x@y.com"}]}`, nil, cmdScan, "-json")
+	code, stdout, stderr = runCLI(t, `{"messages":[{"content":"x@y.com"}]}`, nil, cmdScan, flagConfig, scanCfg, "-json")
 	if code != 0 || stdout != `{"messages":[{"content":"[EMAIL_1]"}]}` || !strings.Contains(stderr, "messages[0].content") {
 		t.Errorf("json: %d %q\n%s", code, stdout, stderr)
 	}
@@ -165,5 +168,56 @@ func TestTrayStartArgsAreAccepted(t *testing.T) {
 	args := append(tray.StartArgs(writeCfg(t, cfgEmptyA)), flagCheck)
 	if code, _, stderr := runCLI(t, "", nil, args...); code != exitOK {
 		t.Errorf("%v: %d %s", args, code, stderr)
+	}
+}
+
+// A config without entities filters nothing: scan leaves the text as is, serve -check
+// warns, and -explain shows every entity off.
+func TestNoModulesFiltersNothing(t *testing.T) {
+	cfg := writeCfg(t, `{"a":{}}`)
+	text := "mail ivan@example.com tel +7 916 123-45-67 key AKIAIOSFODNN7EXAMPLE"
+	if code, out, _ := runCLI(t, text, nil, cmdScan, flagConfig, cfg); code != exitOK || out != text {
+		t.Errorf("scan: %d %q", code, out)
+	}
+	code, out, stderr := runCLI(t, "", nil, flagExplain, flagConfig, cfg)
+	if code != exitOK || !strings.Contains(stderr, "warning: no modules enabled, nothing is filtered") ||
+		!strings.Contains(out, `modules.phone.action = "off"`) || !strings.Contains(out, `modules.email.action = "off"`) {
+		t.Errorf("explain: %d\n%s\n%s", code, stderr, out)
+	}
+	// no config file at all: the same
+	if code, out, _ := runCLI(t, text, nil, cmdScan); code != exitOK || out != text {
+		t.Errorf("scan without a config: %d %q", code, out)
+	}
+	if _, _, stderr := runCLI(t, "", nil, flagCheck, flagListen, "127.0.0.1:18790"); !strings.Contains(stderr, "no modules enabled") {
+		t.Errorf("flag-only run: %q", stderr)
+	}
+	// only email: a 10-digit number and a date stay, and no warning
+	code, out, _ = runCLI(t, "a@b.com 1234567890 2026-12-15", nil, cmdScan, flagConfig, writeCfg(t, `{"a":{"modules":{"email":"redact"}}}`))
+	if code != exitOK || out != "[EMAIL_1] 1234567890 2026-12-15" {
+		t.Errorf("email only: %d %q", code, out)
+	}
+	// phone on: 9 or more digits, no dot as a separator, a date stays
+	phone := writeCfg(t, `{"a":{"modules":{"phone":"redact"}}}`)
+	for in, want := range map[string]string{
+		"tel 2026-12-15":    "tel 2026-12-15",
+		"+7 912.345.67.89":  "+7 912.345.67.89",
+		"+7 912 345 67 89":  "[PHONE_1]",
+		"tel 123456789 end": "tel [PHONE_1] end",
+	} {
+		if _, got, _ := runCLI(t, in, nil, cmdScan, flagConfig, phone); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// audit.path is a directory: a file-style value from an older config is refused
+// by serve -check, -explain and check-config with exit 2.
+func TestOldAuditFilePathRefused(t *testing.T) {
+	cfg := writeCfg(t, fmt.Sprintf(`{"a":{"audit":{"path":%q}}}`, filepath.ToSlash(filepath.Join(t.TempDir(), config.AuditFileName))))
+	for _, args := range [][]string{{flagCheck}, {flagExplain}, {cmdCheckConfig}} {
+		code, _, stderr := runCLI(t, "", nil, append(args, flagConfig, cfg)...)
+		if code != exitConfig || !strings.Contains(stderr, "audit.path") || !strings.Contains(stderr, "directory") {
+			t.Errorf("%v: %d %q", args, code, stderr)
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dv-proj/ailter/internal/config"
+	"github.com/dv-proj/ailter/internal/filter"
 	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/modules"
 )
@@ -33,7 +34,7 @@ func TestStarterJSONLoads(t *testing.T) {
 				t.Errorf("status %d: port %s used twice", status, c.Listen)
 			}
 			seen[c.Listen] = true
-			if c.Log.Path != logPathL {
+			if c.Log.Path != "" { // the log example is commented
 				t.Errorf("%s: log %q", c.Name(), c.Log.Path)
 			}
 			if (status > 0) != (c.StatusListen != config.StatusOff) {
@@ -173,7 +174,7 @@ func TestStarterDefaultsAreInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := all[0]
-	if len(c.Allow) != 0 || len(c.Custom) != 0 || len(c.Modules) != 0 || c.Audit.Path != "" || c.Mode != mode.Enforce {
+	if len(c.Allow) != 0 || len(c.Custom) != 0 || len(c.Modules) != liveEntities || c.Audit.Path != "" || c.Mode != mode.Enforce {
 		t.Errorf("commented examples leaked: %+v", c)
 	}
 }
@@ -200,18 +201,32 @@ func loadStarterText(t *testing.T, text []byte) (*config.Config, error) {
 	return all[0], nil
 }
 
-// The starter loads as is (defaults), and every entity line works switched on
-// alone: the "modules" wrapper is already live.
+// liveEntities is how many entities the starter switches on: email and token.
+const liveEntities = 2
+
+// isStarterLive reports whether the starter has the entity as a live line.
+func isStarterLive(n modules.EntityName) bool { return n == modules.Email || n == modules.Token }
+
+// The starter loads as is with only email and token on, and every other entity
+// line works switched on alone: the "modules" wrapper is already live.
 func TestStarterUncommentOneEntity(t *testing.T) {
 	text := config.StarterJSON(logPathL, 8786)
 	c, err := loadStarterText(t, text)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	if len(c.Modules) != 0 {
-		t.Errorf("the starter as is changed modules: %v", c.Modules)
+	for _, n := range []modules.EntityName{modules.Email, modules.Token} {
+		if mc, ok := c.Modules[string(n)]; !ok || mc.Action != filter.ActionRedact {
+			t.Errorf("the starter as is lists %v, want %s on", c.Modules, n)
+		}
+	}
+	if len(c.Modules) != liveEntities {
+		t.Errorf("the starter as is lists %v, want only email and token", c.Modules)
 	}
 	for _, sp := range modules.Catalogue() {
+		if isStarterLive(sp.Name) { // a live line
+			continue
+		}
 		re := regexp.MustCompile(`(?m)^(\s*)// (\s+"` + regexp.QuoteMeta(string(sp.Name)) + `": .*)$`)
 		if !re.Match(text) {
 			t.Errorf("no commented line for %q", sp.Name)
@@ -223,7 +238,7 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 			t.Errorf("%s alone: %v", sp.Name, err)
 			continue
 		}
-		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != 1 {
+		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != liveEntities+1 {
 			t.Errorf("%s alone: modules %v", sp.Name, c.Modules)
 		}
 	}
@@ -233,7 +248,7 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 func TestStarterMentionsReplacementsAndFingerprint(t *testing.T) {
 	for _, logPath := range []string{logPathL, ""} {
 		text := string(config.StarterJSON(logPath, 0))
-		for _, want := range []string{`"replacements": false`, `"fingerprint": false`, "<log>.replacements"} {
+		for _, want := range []string{`"replacements": false`, `"fingerprint": false`, config.ReplacementsFileName, config.AuditFileName} {
 			if !strings.Contains(text, want) {
 				t.Errorf("log path %q: no %q in the starter", logPath, want)
 			}
@@ -241,27 +256,69 @@ func TestStarterMentionsReplacementsAndFingerprint(t *testing.T) {
 	}
 }
 
-// With a log path the replacements line works switched on alone, and with
-// true as well; without one the whole log example works switched on.
-func TestStarterUncommentReplacements(t *testing.T) {
-	line := regexp.MustCompile(`(?m)^(\s*)// ("replacements": false,)$`)
-	text := config.StarterJSON(logPathL, 8786)
-	if !line.Match(text) {
-		t.Fatalf("no commented replacements line:\n%s", text)
+// The log block is commented in every starter and its example path is the
+// given log path, else one in the default log directory. The audit example
+// works switched on alone and with "replacements": true.
+func TestStarterLogCommentedAndReplacementsExample(t *testing.T) {
+	for _, logPath := range []string{logPathL, ""} {
+		text := config.StarterJSON(logPath, 8786)
+		c, err := loadStarterText(t, text)
+		if err != nil || c.Log.Path != "" || c.Audit.Path != "" {
+			t.Fatalf("as is: %v %+v %+v", err, c.Log, c.Audit)
+		}
+		all, err := loadStarterText(t, uncommentExamples(text))
+		if err != nil || all.Log.Path == "" || all.Audit.Path == "" || all.Audit.Replacements || all.Audit.Fingerprint {
+			t.Fatalf("all on: %v %+v %+v", err, all.Log, all.Audit)
+		}
+		if logPath != "" && (all.Log.Path != logPath || all.Audit.Path != filepath.Dir(logPath)) {
+			t.Errorf("paths: %q %q", all.Log.Path, all.Audit.Path)
+		}
+		on := strings.Replace(string(uncommentExamples(text)), `"replacements": false`, `"replacements": true`, 1)
+		if c, err = loadStarterText(t, []byte(on)); err != nil || !c.Audit.Replacements {
+			t.Fatalf("replacements on: %v %+v", err, c.Audit)
+		}
+		// the audit line alone is valid
+		re := regexp.MustCompile(`(?m)^(\s*)// ("audit": .*)$`)
+		if one, err := loadStarterText(t, re.ReplaceAll(text, []byte(keepIndentAndText))); err != nil || one.Audit.Path == "" {
+			t.Fatalf("audit alone: %v %+v", err, one.Audit)
+		}
 	}
-	on := line.ReplaceAll(text, []byte(keepIndentAndText))
-	c, err := loadStarterText(t, on)
-	if err != nil || c.Log.Replacements || c.Log.Path != logPathL {
-		t.Fatalf("false: %v %+v", err, c.Log)
+}
+
+// Without a log path the audit example must still hold an absolute directory: a
+// bare name would be resolved against the working directory of the process.
+func TestStarterAuditPathIsAbsoluteWithoutLog(t *testing.T) {
+	t.Setenv("HOME", homeU)
+	t.Setenv(envXDGState, "")
+	t.Setenv(envLocalAppData, testLocalAppData)
+	m := regexp.MustCompile(`// "audit": \{"path": ("(?:[^"\\]|\\.)*")`).FindSubmatch(config.StarterJSON("", 0))
+	if m == nil {
+		t.Fatal("no audit example in the starter config")
 	}
-	c, err = loadStarterText(t, []byte(strings.Replace(string(on), `"replacements": false`, `"replacements": true`, 1)))
-	if err != nil || !c.Log.Replacements {
-		t.Fatalf("true: %v %+v", err, c.Log)
+	p, err := strconv.Unquote(string(m[1]))
+	if err != nil || !filepath.IsAbs(p) {
+		t.Errorf("audit path %s (%v) is not absolute", m[1], err)
 	}
-	// no log.path in the starter: the commented example, all switched on
-	all := uncommentExamples(config.StarterJSON("", 0))
-	c, err = loadStarterText(t, all)
-	if err != nil || c.Log.Path == "" || c.Log.Replacements {
-		t.Fatalf("no path: %v %+v", err, c.Log)
+}
+
+// The starter has the email and token entities as live lines and says that entities are off until listed.
+func TestStarterEmailTokenLiveOthersCommented(t *testing.T) {
+	text := string(config.StarterJSON("", 0))
+	live := regexp.MustCompile(`(?m)^\s*"(\w+)": \{"action"`).FindAllStringSubmatch(text, -1)
+	if len(live) != liveEntities {
+		t.Errorf("live entity lines %v, want only email and token", live)
+	}
+	for _, l := range live {
+		if !isStarterLive(modules.EntityName(l[1])) {
+			t.Errorf("live entity line %q, want only email and token", l[1])
+		}
+	}
+	for _, bad := range []string{"default action", "on by default"} {
+		if i := strings.Index(text, bad); i >= 0 && strings.Contains(text[max(0, i-60):i+40], "entit") {
+			t.Errorf("starter says %q about entities", bad)
+		}
+	}
+	if !strings.Contains(text, "off until") {
+		t.Error("the starter does not say that entities are off until listed")
 	}
 }

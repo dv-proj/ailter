@@ -7,7 +7,7 @@ const (
 	cfgFileName       = "config.jsonc"
 	cfgJSONName       = "c.json"
 	logFileName       = "ailter.log"
-	auditFileName     = "audit.jsonl"
+	auditDirName      = "audit"
 	appName           = "ailter"
 	missingName       = "missing"
 	bogusName         = "bogus"
@@ -16,6 +16,7 @@ const (
 	flagReplaceConfig = "-replace-config"
 	flagHideConsole   = "-hide-console"
 	flagCheck         = "-check"
+	flagListen        = "-listen"
 	flagExplain       = "-explain"
 	flagName          = "-name"
 	flagStatusListen  = "-status-listen"
@@ -47,6 +48,7 @@ const (
 	cmdScan         = "scan"
 	cmdReload       = "reload"
 	keyStatusListen = "status_listen"
+	keyLogPath      = "log.path"
 	cfgDryRun       = `{"x":{"mode":"dry_run"}}`
 	cfgTokenBlock   = `{"a":{"modules":{"token":"block"}}}`
 	cfgEmptyA       = `{"a":{}}`
@@ -56,4 +58,9 @@ const (
 	msgNotReady     = "not ready"
 	netTCP          = "tcp"
 	osWindows       = "windows"
+	// cfgEmailPhone lists the two entities most tests rely on: an entity is off until "modules" lists it.
+	cfgEmailPhone = `{"a":{"modules":{"email":"redact","phone":"redact"}}}`
+	modEmail      = `"modules":{"email":"redact"}`
+	phEmail1      = "[EMAIL_1]"
+	addrIvan      = "ivan@example.com"
 )

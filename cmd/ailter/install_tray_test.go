@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -231,12 +232,16 @@ func TestEnsureFilesStatusPort(t *testing.T) {
 	cfg := filepath.Join(dir, "a", cfgFileName)
 	logp := filepath.Join(dir, "l", logFileName)
 	var out bytes.Buffer
-	if _, err := ensureFiles(cfg, logp, 9000, false, &out); err != nil {
-		t.Fatal(err)
+	hint, err := ensureFiles(cfg, logp, 9000, false, &out)
+	if err != nil || !hint { // the starter has the log commented: the note about log.path applies
+		t.Fatalf("hint %v err %v", hint, err)
 	}
 	all, err := config.LoadAll(config.Overrides{Config: cfg}, noEnv)
-	if err != nil || all[0].StatusListen != "127.0.0.1:9000" || all[0].Log.Path != logp {
+	if err != nil || all[0].StatusListen != "127.0.0.1:9000" || all[0].Log.Path != "" {
 		t.Fatalf("%v %+v", err, all)
+	}
+	if text, _ := os.ReadFile(cfg); !strings.Contains(string(text), `// "log": {"path": `+strconv.Quote(logp)) {
+		t.Errorf("the log example does not hold %q:\n%s", logp, text)
 	}
 	// without a port the status port stays off
 	cfg2 := filepath.Join(dir, "b.json")

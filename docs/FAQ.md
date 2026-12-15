@@ -107,7 +107,7 @@ Then remove the source: `Remove-Item Env:AILTER_MODE` for the current window, `[
 
 ## Why is "blocked" empty in the log?
 
-`blocked` lists the entities with the `block` action that matched. In the starter config every entity is `redact` (the `ailter started` line shows `token=redact/90`, `email=redact/80` and so on): the found values are replaced and the request goes on, so the line has `outcome=forwarded`, the counts in `findings` and `blocked=[]`. To reject a request instead, set the action of the module in the config and run `ailter reload`:
+`blocked` lists the entities with the `block` action that matched. Every listed entity has the `redact` action unless you set `block` (the `ailter started` line shows `email=redact/80` and so on for the entities that are on): the found values are replaced and the request goes on, so the line has `outcome=forwarded`, the counts in `findings` and `blocked=[]`. To reject a request instead, set the action of the module in the config and run `ailter reload`:
 
 ```jsonc
 "anthropic": {
@@ -131,35 +131,48 @@ There are three levels, from safe to sensitive.
 
 1. The counters. The info line of the log has `findings=map[ip:1 phone:20 token:139]`: how many values of each entity were found in this request. Agents resend the whole history with every turn, so the same values are counted again in the next request; the numbers are per request, not distinct values.
 
-2. Where a value sits. The audit file with `detail` and `fingerprint` lists the JSON path and an 8-hex code of every finding, still without values:
+2. Where a value sits. The audit file with `detail` and `fingerprint` lists the entity, the placeholder (`ph`), the JSON path, the length and an 8-hex code (`fp`) of every finding, still without values:
 
    ```jsonc
-   "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+   "audit": {"path": "/home/me/.local/state/ailter/audit", "detail": true, "fingerprint": true}
    ```
 
-   The same code means the same value within one process run. To list the paths of one value:
+   The same `fp` means the same value within one process run (the placeholder numbering restarts with every request, so do not use `ph` for that). The file has one line per request; one row per finding:
 
    ```bash
-   jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit.jsonl
+   jq -r '.req as $r | .items[]? | [$r, .entity, .ph, .path, .len, .fp] | @tsv' /home/me/.local/state/ailter/audit/audit.jsonl
    ```
 
-3. The values themselves. `log.replacements` writes every replacement, with the original value in clear text, to a second file next to the log. It holds real secrets and personal data: switch it on only to tune filters, keep the file private, delete it afterwards and do not share it.
+   To list the paths of one value:
+
+   ```bash
+   jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit/audit.jsonl
+   ```
+
+3. The values themselves. `audit.replacements` writes every replacement, with the original value in clear text, to a second file in the audit directory. It holds real secrets and personal data: switch it on only to tune filters, keep the file private, delete it afterwards and do not share it.
 
    ```jsonc
    "_default": {
-     "log": {"path": "/home/me/.local/state/ailter/ailter.log", "replacements": true},
-     "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+     "audit": {"path": "/home/me/.local/state/ailter/audit", "detail": true, "replacements": true}
    }
    ```
 
    It is read at start, so restart AIlter. Then follow the file or search it:
 
    ```bash
-   tail -f ~/.local/state/ailter/ailter.replacements.log
-   grep ':phone:' ~/.local/state/ailter/ailter.replacements.log
+   tail -f ~/.local/state/ailter/audit/audit.replacements.jsonl
+   grep ':phone:' ~/.local/state/ailter/audit/audit.replacements.jsonl
    ```
 
-   A line is `<HMAC>:<module>:<placeholder>:<value>`, for example `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. The first field is the `fp` of the audit item, so you can go from a path in the audit file to the value. Details are in [Logs and audit](MANUAL.md#logs-and-audit).
+   To clear a file while AIlter runs, truncate it, do not delete it: `: > ~/.local/state/ailter/audit/audit.replacements.jsonl`. On Linux a running AIlter keeps a deleted file open and goes on writing into it, so `rm` frees no space and the new data is invisible; on Windows the files cannot be deleted while AIlter runs. The same applies to `audit.jsonl` and the log.
+
+   A line is `<HMAC>:<module>:<placeholder>:<value>`, for example `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. The first field is the `fp` of the audit item (with `audit.replacements` on, `fp` is written even without `"fingerprint": true`), so you go from a path in the audit file to the value by its code:
+
+   ```bash
+   grep 9f2c1a0b ~/.local/state/ailter/audit/audit.replacements.jsonl
+   ```
+
+   Details are in [Logs and audit](MANUAL.md#logs-and-audit).
 
 ## The tray icon, "ailter reload" or "ailter stop" sees nothing, why?
 

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/dv-proj/ailter/internal/filter"
@@ -73,25 +72,26 @@ type LogConfig struct {
 	Path   string    `json:"path"`
 	MaxMB  int       `json:"max_mb"`
 	Keep   int       `json:"keep"`
-	// Replacements writes every replaced value, in clear text, to
-	// ReplacementsPath(Path). It needs Path.
-	Replacements bool `json:"replacements"`
 }
 
-// replacementsInfix is put before the extension of the log path to name the
-// replacements file.
-const replacementsInfix = ".replacements"
+// The files audit.path (a directory) holds, with fixed names.
+const (
+	AuditFileName        = "audit.jsonl"
+	ReplacementsFileName = "audit.replacements.jsonl"
+)
 
-// ReplacementsPath is the file of log.replacements for the log file logPath:
-// "<stem>.replacements<ext>" in the same directory ("ailter.log" becomes
-// "ailter.replacements.log", "ailter" becomes "ailter.replacements"). It is ""
-// for an empty logPath.
-func ReplacementsPath(logPath string) string {
-	if logPath == "" {
+// AuditFile is the audit file inside the audit directory dir; "" for an empty dir.
+func AuditFile(dir string) string { return joinDir(dir, AuditFileName) }
+
+// ReplacementsFile is the audit.replacements file inside the audit directory
+// dir; "" for an empty dir.
+func ReplacementsFile(dir string) string { return joinDir(dir, ReplacementsFileName) }
+
+func joinDir(dir, name string) string {
+	if dir == "" {
 		return ""
 	}
-	ext := filepath.Ext(logPath)
-	return strings.TrimSuffix(logPath, ext) + replacementsInfix + ext
+	return filepath.Join(dir, name)
 }
 
 // LogLevel is the log.level setting.
@@ -128,12 +128,16 @@ func (f LogFormat) Valid() bool { return f == LogFormatText || f == LogFormatJSO
 // String returns the config text of the format.
 func (f LogFormat) String() string { return string(f) }
 
-// AuditConfig configures the JSONL audit file.
+// AuditConfig configures the audit files. Path is a directory: AuditFile(Path)
+// is the JSONL audit file, ReplacementsFile(Path) the replacements file.
 type AuditConfig struct {
 	Path        string `json:"path"`
 	Detail      bool   `json:"detail"`
 	Fingerprint bool   `json:"fingerprint"`
 	MaxMB       int    `json:"max_mb"`
+	// Replacements writes every replaced value, in clear text, to
+	// ReplacementsFile(Path). It needs Path and implies Fingerprint.
+	Replacements bool `json:"replacements"`
 }
 
 // NetworkConfig is the outbound network setup (spec 4.2, network.*).
@@ -214,17 +218,18 @@ const (
 	keyListen       = "listen"
 	KeyStatusListen = "status_listen"
 	// KeyStatusShutdown is the status_shutdown setting.
-	KeyStatusShutdown  = "status_shutdown"
-	keyUpstream        = "upstream"
-	keyMode            = "mode"
-	keyLogLevel        = "log.level"
-	keyLog             = "log"
-	keyLogPath         = "log.path"
-	KeyLogReplacements = "log.replacements"
-	keyAudit           = "audit"
-	keyNetwork         = "network"
-	keyModules         = "modules"
-	keyAction          = "action"
+	KeyStatusShutdown = "status_shutdown"
+	keyUpstream       = "upstream"
+	keyMode           = "mode"
+	keyLogLevel       = "log.level"
+	keyLog            = "log"
+	keyAuditPath      = "audit.path"
+	// KeyAuditReplacements is the audit.replacements setting.
+	KeyAuditReplacements = "audit.replacements"
+	keyAudit             = "audit"
+	keyNetwork           = "network"
+	keyModules           = "modules"
+	keyAction            = "action"
 )
 
 // defaultExclude is the default "exclude" list, taken from the exclusion table.

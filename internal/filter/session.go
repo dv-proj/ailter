@@ -10,13 +10,15 @@ import (
 // Item is one finding, kept for logs, audit and the scan command.
 type Item struct {
 	Entity string
-	Label  string
-	Action Action
-	Path   string // JSON path ("" for a plain-text body)
-	Offset int    // byte offset in the scanned string
-	Len    int
-	FP     string // value fingerprint (only with Options.Fingerprint)
-	Value  string // original value (only with Session.KeepValues)
+	// Placeholder is the exact text put into the request.
+	Placeholder string
+	Label       string
+	Action      Action
+	Path        string // JSON path ("" for a plain-text body)
+	Offset      int    // byte offset in the scanned string
+	Len         int
+	FP          string // value fingerprint (only with Options.Fingerprint)
+	Value       string // original value (only with Session.KeepValues)
 }
 
 const maxItems = 100000
@@ -105,19 +107,15 @@ func (s *Session) redact(text string, secret bool) string {
 		if sp.Action == ActionBlock {
 			s.markBlocked(name)
 		}
-		value := text[sp.Start:sp.End]
-		if s.WantItems || sp.Action == ActionBlock {
-			s.record(r, sp, name, value)
-		}
 		b.WriteString(text[pos:sp.Start])
-		b.WriteString(s.replace(r, name, value))
+		b.WriteString(s.replace(r, sp, name, text[sp.Start:sp.End]))
 		pos = sp.End
 	}
 	b.WriteString(text[pos:])
 	return b.String()
 }
 
-func (s *Session) record(r *Rule, sp span, name, value string) {
+func (s *Session) record(r *Rule, sp span, name, value, ph string) {
 	path := ""
 	if s.curPath != nil {
 		path = s.curPath()
@@ -128,7 +126,7 @@ func (s *Session) record(r *Rule, sp span, name, value string) {
 	if !s.WantItems || len(s.Items) >= maxItems {
 		return
 	}
-	it := Item{Entity: name, Label: r.Label, Action: sp.Action, Path: path, Offset: sp.Start, Len: sp.End - sp.Start}
+	it := Item{Entity: name, Placeholder: ph, Label: r.Label, Action: sp.Action, Path: path, Offset: sp.Start, Len: sp.End - sp.Start}
 	if s.e.opts.Fingerprint != nil {
 		it.FP = s.e.opts.Fingerprint(value)
 	}
@@ -176,9 +174,13 @@ func (s *Session) isPlaceholder(str string) bool {
 	return loc != nil && loc[0] == 0 && loc[1] == len(str)
 }
 
-// replace returns the placeholder for value and reports the replacement.
-func (s *Session) replace(r *Rule, entity, value string) string {
+// replace returns the placeholder for value, records the finding when items or
+// a block need it, and reports the replacement.
+func (s *Session) replace(r *Rule, sp span, entity, value string) string {
 	p := s.placeholder(r.Label, value)
+	if s.WantItems || sp.Action == ActionBlock {
+		s.record(r, sp, entity, value, p)
+	}
 	if s.OnReplace != nil {
 		s.OnReplace(entity, p, value)
 	}

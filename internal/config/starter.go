@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -93,10 +94,10 @@ func StarterPorts(statusPort int) []int {
 }
 
 // StarterJSON is the content of a new config file (JSON with comments): the
-// settings shared by every config in "_default" (log path when logPath is set,
-// the status port when statusPort > 0, mode, and commented-out examples of
-// allow, exclude, custom and other fields, and a live empty "modules" object
-// with one commented line per entity) and one named config per
+// settings shared by every config in "_default" (the status port when
+// statusPort > 0, mode, and commented-out examples of log, allow, exclude,
+// custom, audit and other fields, and a live "modules" object with the email
+// and token entities on and one commented line per other entity) and one named config per
 // StarterProviders entry. To switch an example on, remove the "// " in front
 // of its lines; the "modules" braces are already on.
 func StarterJSON(logPath string, statusPort int) []byte {
@@ -104,15 +105,29 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	var b strings.Builder
 	b.WriteString(starterHeader)
 	b.WriteString("  \"_default\": {\n")
-	b.WriteString(starterLog(q, logPath))
+	// Absolute paths: a bare file name would land in the working directory of the process.
+	dir := DefaultLogDir(os.Getenv)
+	if logPath != "" {
+		dir = filepath.Dir(logPath)
+	}
+	inDir := func(name string) string {
+		if dir == "" {
+			return name
+		}
+		return filepath.Join(dir, name)
+	}
+	if logPath == "" {
+		logPath = inDir(starterLogFile)
+	}
+	fmt.Fprintf(&b, "    // Log file (stderr when not set).\n    // \"log\": {\"path\": %s},\n", q(logPath))
 	if statusPort > 0 {
 		fmt.Fprintf(&b, "    \"status_listen\": %s,\n", q(fmt.Sprintf("127.0.0.1:%d", statusPort)))
 	}
-	audit := "audit.jsonl"
-	if logPath != "" {
-		audit = filepath.Join(filepath.Dir(logPath), "audit.jsonl")
+	auditDir := dir
+	if auditDir == "" {
+		auditDir = starterAuditDir
 	}
-	ex := strings.NewReplacer("{AUDIT}", q(audit), "{EXCLUDE}", starterExclude(), "{MODULES}", starterModules())
+	ex := strings.NewReplacer("{AUDIT}", q(auditDir), "{AUDITFILE}", AuditFileName, "{REPLFILE}", ReplacementsFileName, "{EXCLUDE}", starterExclude(), "{MODULES}", starterModules())
 	b.WriteString(ex.Replace(starterExamples))
 	b.WriteString("    \"mode\": \"enforce\"\n  }")
 	for i, p := range StarterPorts(statusPort) {
@@ -132,30 +147,12 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	return []byte(b.String())
 }
 
-// starterLog is the "log" part of "_default". With a log path the object is
-// live and the "replacements" line inside it works switched on alone; without
-// one the whole object is an example (the setting needs "path").
-func starterLog(q func(string) string, logPath string) string {
-	if logPath != "" {
-		return "    \"log\": {\n" +
-			"      \"path\": " + q(logPath) + ",\n" +
-			"      " + starterReplacementsDoc + "\n" +
-			"      // \"replacements\": false,\n" +
-			"    },\n"
-	}
-	return "    // Log file (stderr when not set).\n" +
-		"    // \"log\": {\n" +
-		"    //   \"path\": " + q(starterLogFile) + ",\n" +
-		"    //   " + starterReplacementsDoc + "\n" +
-		"    //   \"replacements\": false\n" +
-		"    // },\n"
-}
-
-// starterLogFile is the example log path of a starter without one.
-const starterLogFile = "ailter.log"
-
-// starterReplacementsDoc explains log.replacements in the starter.
-const starterReplacementsDoc = "// Needs \"path\": writes the original value of every replacement to <log>.replacements (sensitive, mode 0600)."
+// Default log file name and, without a known directory, the audit directory of
+// the starter examples.
+const (
+	starterLogFile  = "ailter.log"
+	starterAuditDir = "audit"
+)
 
 // The explanatory comment lines start with a letter; the example lines start
 // with a quote, a bracket or two spaces after "// " (a test switches them all
@@ -169,6 +166,7 @@ const starterHeader = `{
 
 const starterExamples = `    // Switch an example on by removing the "// " in front of its lines
     // (the "modules" braces are already on; uncomment only the entity lines).
+    // Nothing is filtered unless "modules" lists entities or "custom" has some.
     // Texts that are never redacted: an exact text, or "re:" plus a regular expression.
     // "allow": ["support@mycompany.com", "re:^\\+7 ?800"],
 {EXCLUDE}{MODULES}    // Your own words and patterns.
@@ -176,9 +174,11 @@ const starterExamples = `    // Switch an example on by removing the "// " in fr
     //   {"name": "client", "label": "CLIENT", "literals": ["Acme Corp", "Ivan Petrov"]},
     //   {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
     // ], // custom
-    // A JSONL file that lists what was redacted (it does not contain the values).
-    // Entry "fingerprint" adds an 8-hex code of each value to the items ("detail"); with it on, the lines of the replacements file start with the same code.
-    // "audit": {"path": {AUDIT}, "detail": true, "fingerprint": false},
+    // Audit: "path" is a directory; {AUDITFILE} in it lists what was redacted (it does not contain the values).
+    // Entry "fingerprint" adds an 8-hex code of each value to the items ("detail").
+    // Entry "replacements" writes the original value of every replacement to {REPLFILE} in that directory
+    // (sensitive, mode 0600); it needs "path", implies "fingerprint", and its lines start with the same code.
+    // "audit": {"path": {AUDIT}, "detail": true, "fingerprint": false, "replacements": false},
     // Largest request body that is scanned, in MiB.
     // "max_body_mb": 8,
     // Send traffic to the upstream through a proxy: "env", an http(s):// or socks5h:// URL.
@@ -197,18 +197,26 @@ func starterExclude() string {
 		"    // \"exclude\": [" + strings.Join(names, ", ") + "],\n"
 }
 
-// starterModules is the commented "modules" example, built from the module
-// catalogue: one line per entity with its default action and params (or the
-// module's ExampleParams), so a new module shows up on its own.
+// starterLive lists the entities the starter switches on; the others are
+// commented examples.
+var starterLive = map[modules.EntityName]bool{modules.Email: true, modules.Token: true}
+
+// starterModules is the "modules" part of the starter, built from the module
+// catalogue: one line per entity with its action and params (or the module's
+// ExampleParams), so a new module shows up on its own. Entities are off until
+// listed, so only the starterLive entities are live lines; the rest are commented.
 func starterModules() string {
 	var b strings.Builder
-	b.WriteString("    // Per entity: \"off\", \"redact\", \"block\", or an object with params. Below is every entity\n")
-	b.WriteString("    // with its default action and params; to turn one off use the short form, e.g. \"ip\": \"off\".\n")
+	b.WriteString("    // Entities are off until they are listed here. Per entity: \"redact\", \"block\", \"off\", or an object\n")
+	b.WriteString("    // with params. Below is every entity with its action and params; uncomment a line to turn that entity on.\n")
 	b.WriteString("    \"modules\": {\n")
-	cat := modules.Catalogue()
-	for _, s := range cat {
-		fmt.Fprintf(&b, "    //   // %s\n", s.Doc)
-		fmt.Fprintf(&b, "    //   %q: {\"action\": %q", s.Name, string(s.Action))
+	for _, s := range modules.Catalogue() {
+		pre := "    //   "
+		if starterLive[s.Name] {
+			pre = "      "
+		}
+		fmt.Fprintf(&b, "%s// %s\n", pre, s.Doc)
+		fmt.Fprintf(&b, "%s%q: {\"action\": %q", pre, s.Name, string(s.Action))
 		params := s.Params
 		if s.ExampleParams != nil {
 			params = s.ExampleParams

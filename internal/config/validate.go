@@ -5,6 +5,9 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -78,16 +81,40 @@ func (c *Config) validate() error {
 	if c.Log.Keep < 1 || c.Log.Keep > 20 {
 		return fmt.Errorf("config: log.keep: %d must be in 1..20", c.Log.Keep)
 	}
-	if c.Log.Replacements && c.Log.Path == "" {
-		return fmt.Errorf("config: %s needs %s: the replacements file is written next to the log file", KeyLogReplacements, keyLogPath)
-	}
 	if c.Audit.MaxMB < 1 {
 		return fmt.Errorf("config: audit.max_mb: %d must be >= 1", c.Audit.MaxMB)
+	}
+	if err := c.validateAuditPath(); err != nil {
+		return err
+	}
+	if c.Audit.Replacements && c.Audit.Path == "" {
+		return fmt.Errorf("config: %s needs %s: the replacements file is written into the audit directory", KeyAuditReplacements, keyAuditPath)
 	}
 	if err := c.validateNetwork(); err != nil {
 		return err
 	}
 	return c.build()
+}
+
+// oldAuditExts are the extensions of an audit.path that still names a file, as
+// it did before the setting became a directory.
+var oldAuditExts = []string{".jsonl", ".json", ".log"}
+
+// validateAuditPath rejects an audit.path that names a file: the setting is a
+// directory, and the files audit.jsonl and audit.replacements.jsonl are added.
+func (c *Config) validateAuditPath() error {
+	p := c.Audit.Path
+	if p == "" {
+		return nil
+	}
+	st, err := os.Stat(p)
+	isDir := err == nil && st.IsDir()
+	isFile := err == nil && !isDir
+	named := slices.Contains(oldAuditExts, strings.ToLower(filepath.Ext(p)))
+	if isFile || (named && !isDir) { // a directory that happens to have such a name is fine
+		return fmt.Errorf("config: %s: %q is a file; the setting is a directory now and the file %s is created inside it: give the directory", keyAuditPath, p, AuditFileName)
+	}
+	return nil
 }
 
 // validateStatusListen checks status_listen: "off" or a loopback host:port

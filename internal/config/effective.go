@@ -72,11 +72,14 @@ func (c *Config) Effective() ([]byte, error) {
 	e.Network.Proxy = netx.ProxySetting(netx.RedactProxy(string(c.Network.Proxy)))
 	e.Upstream = netx.RedactProxy(c.Upstream)
 	for _, s := range modules.Catalogue() {
-		mc := c.Modules[string(s.Name)]
+		mc, listed := c.Modules[string(s.Name)]
 		m := effModule{Action: s.Action, Priority: s.Priority,
 			Label: s.Label, Allow: nz(mc.Allow)}
 		if mc.Action != "" {
 			m.Action = mc.Action
+		}
+		if !listed { // an entity that is not listed is off
+			m.Action = filter.ActionOff
 		}
 		if mc.Priority != nil {
 			m.Priority = *mc.Priority

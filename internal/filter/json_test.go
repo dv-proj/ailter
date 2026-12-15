@@ -374,7 +374,11 @@ func TestOnReplace(t *testing.T) {
 	hook := func(en, ph, v string) { got = append(got, replacement{en, ph, v}) }
 	s := e.NewSession()
 	s.OnReplace = hook
+	s.WantItems = true
 	s.RedactJSON([]byte(`{"a":"mail x@y.com and x@y.com","b":"tel +7 916 123-45-67"}`))
+	if len(s.Items) != 3 || s.Items[0].Placeholder != phEmail1 || s.Items[1].Placeholder != phEmail1 || s.Items[2].Placeholder != "[PHONE_1]" {
+		t.Errorf("placeholders of %+v", s.Items)
+	}
 	want := []replacement{{"email", phEmail1, mailXY}, {"email", phEmail1, mailXY}, {"phone", "[PHONE_1]", "+7 916 123-45-67"}}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v", got)
@@ -388,7 +392,11 @@ func TestOnReplace(t *testing.T) {
 	s = e.NewSession()
 	s.OnReplace = hook
 	enc := base64.StdEncoding.EncodeToString([]byte(pemBlock("PRIVATE KEY")))
+	s.WantItems = true
 	s.RedactJSON([]byte(`{"data":"` + enc + `"}`))
+	if len(s.Items) != 1 || s.Items[0].Placeholder != "[PRIVATE_KEY_1]" {
+		t.Errorf("encoded key item %+v", s.Items)
+	}
 	if len(got) != 1 || got[0] != (replacement{"private_key", "[PRIVATE_KEY_1]", enc}) {
 		t.Errorf("encoded key: %+v", got)
 	}

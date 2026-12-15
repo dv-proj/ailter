@@ -227,7 +227,7 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 		}
 		fmt.Fprintf(stdout, "installed task %q (starts at logon)\n  config: %s\n", taskName, o.config)
 		if hint {
-			fmt.Fprintf(stdout, "  note: %s has no log.path; the background task has no console, so logs are lost.\n  Add \"log\": {\"path\": %q} to the config (or to \"_default\").\n", o.config, o.log)
+			fmt.Fprintf(stdout, "  note: %s has no log.path; the background task has no console, so logs are lost.\n  Add \"log\": {\"path\": %q} to the config (or to \"_default\"); the starter config has this line commented.\n", o.config, o.log)
 		} else {
 			fmt.Fprintf(stdout, "  log:    %s (see log.path in the config)\n", o.log)
 		}
@@ -259,10 +259,12 @@ func doInstall(ts taskSet, o installOpts, stdout, stderr io.Writer, getenv func(
 }
 
 // ensureFiles creates the directories and, if no config exists, the starter
-// config (config.StarterJSON: the log in logPath, the status port when
-// statusPort > 0, one entry per agent). For an existing config it reports
-// (hint) that log.path is not set and prints the status_listen line to add
-// when the status port is off; the config is never modified.
+// config (config.StarterJSON: logPath in the commented log example, the status
+// port when statusPort > 0, one entry per agent). It reports (hint) that
+// log.path is not set: always for a new starter, which has the log commented,
+// and for an existing config that has none. For an existing config it prints
+// the status_listen line to add when the status port is off; the config is
+// never modified.
 func ensureFiles(cfg, logPath string, statusPort int, replace bool, stdout io.Writer) (hint bool, err error) {
 	for _, p := range []string{cfg, logPath} {
 		if p == "" {
@@ -305,7 +307,7 @@ func ensureFiles(cfg, logPath string, statusPort int, replace bool, stdout io.Wr
 	if werr == nil {
 		fmt.Fprintln(stdout, "created", cfg)
 	}
-	return false, werr
+	return werr == nil, werr
 }
 
 // nowFunc is the clock of backupConfig (replaced in tests).

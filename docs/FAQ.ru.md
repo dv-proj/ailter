@@ -107,7 +107,7 @@ ailter serve -name anthropic -explain
 
 ## Почему в логе пусто в "blocked"?
 
-В `blocked` попадают сработавшие сущности с действием `block`. В стартовом конфиге у всех сущностей `redact` (строка `ailter started` показывает `token=redact/90`, `email=redact/80` и так далее): найденные значения заменяются, а запрос идёт дальше, поэтому в строке `outcome=forwarded`, числа в `findings` и `blocked=[]`. Чтобы запрос отклонялся, задайте действие модуля в конфиге и выполните `ailter reload`:
+В `blocked` попадают сработавшие сущности с действием `block`. У каждой указанной сущности действие `redact`, если вы не задали `block` (строка `ailter started` показывает `email=redact/80` и так далее для включённых сущностей): найденные значения заменяются, а запрос идёт дальше, поэтому в строке `outcome=forwarded`, числа в `findings` и `blocked=[]`. Чтобы запрос отклонялся, задайте действие модуля в конфиге и выполните `ailter reload`:
 
 ```jsonc
 "anthropic": {
@@ -131,35 +131,48 @@ ailter scan -show notes.md
 
 1. Счётчики. В информационной строке лога есть `findings=map[ip:1 phone:20 token:139]`: сколько значений каждой сущности найдено в этом запросе. Агенты отправляют всю историю с каждым ходом, поэтому одни и те же значения считаются заново в следующем запросе; числа относятся к запросу, а не к разным значениям.
 
-2. Где лежит значение. Файл аудита с `detail` и `fingerprint` перечисляет JSON-путь и 8-hex код каждой находки, по-прежнему без значений:
+2. Где лежит значение. Файл аудита с `detail` и `fingerprint` перечисляет сущность, плейсхолдер (`ph`), JSON-путь, длину и 8-hex код (`fp`) каждой находки, по-прежнему без значений:
 
    ```jsonc
-   "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+   "audit": {"path": "/home/me/.local/state/ailter/audit", "detail": true, "fingerprint": true}
    ```
 
-   Одинаковый код значит одно и то же значение в пределах одного запуска процесса. Чтобы получить пути одного значения:
+   Одинаковый `fp` значит одно и то же значение в пределах одного запуска процесса (нумерация плейсхолдеров начинается заново в каждом запросе, поэтому `ph` для этого не годится). В файле одна строка на запрос; одна строка таблицы на находку:
 
    ```bash
-   jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit.jsonl
+   jq -r '.req as $r | .items[]? | [$r, .entity, .ph, .path, .len, .fp] | @tsv' /home/me/.local/state/ailter/audit/audit.jsonl
    ```
 
-3. Сами значения. `log.replacements` пишет каждую замену, с исходным значением открытым текстом, во второй файл рядом с логом. В нём настоящие секреты и персональные данные: включайте только для настройки фильтров, держите файл закрытым, потом удалите и никому не показывайте.
+   Чтобы получить пути одного значения:
+
+   ```bash
+   jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit/audit.jsonl
+   ```
+
+3. Сами значения. `audit.replacements` пишет каждую замену, с исходным значением открытым текстом, во второй файл в каталоге аудита. В нём настоящие секреты и персональные данные: включайте только для настройки фильтров, держите файл закрытым, потом удалите и никому не показывайте.
 
    ```jsonc
    "_default": {
-     "log": {"path": "/home/me/.local/state/ailter/ailter.log", "replacements": true},
-     "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+     "audit": {"path": "/home/me/.local/state/ailter/audit", "detail": true, "replacements": true}
    }
    ```
 
    Настройка читается при запуске, поэтому перезапустите AIlter. Затем следите за файлом или ищите в нём:
 
    ```bash
-   tail -f ~/.local/state/ailter/ailter.replacements.log
-   grep ':phone:' ~/.local/state/ailter/ailter.replacements.log
+   tail -f ~/.local/state/ailter/audit/audit.replacements.jsonl
+   grep ':phone:' ~/.local/state/ailter/audit/audit.replacements.jsonl
    ```
 
-   Строка имеет вид `<HMAC>:<module>:<placeholder>:<value>`, например `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. Первое поле - это `fp` записи аудита, так что от пути в файле аудита можно перейти к значению. Подробности в разделе [Логи и аудит](MANUAL.ru.md#логи-и-аудит).
+   Чтобы очистить файл при работающем AIlter, обрежьте его, а не удаляйте: `: > ~/.local/state/ailter/audit/audit.replacements.jsonl`. В Linux работающий AIlter держит удалённый файл открытым и продолжает писать в него, поэтому `rm` не освобождает место, а новые данные не видны; в Windows файлы нельзя удалить, пока AIlter работает. То же относится к `audit.jsonl` и логу.
+
+   Строка имеет вид `<HMAC>:<module>:<placeholder>:<value>`, например `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. Первое поле - это `fp` записи аудита (при включённом `audit.replacements` `fp` пишется и без `"fingerprint": true`), так что от пути в файле аудита к значению переходят по коду:
+
+   ```bash
+   grep 9f2c1a0b ~/.local/state/ailter/audit/audit.replacements.jsonl
+   ```
+
+   Подробности в разделе [Логи и аудит](MANUAL.ru.md#логи-и-аудит).
 
 ## Трей, "ailter reload" или "ailter stop" ничего не видят, почему?
 

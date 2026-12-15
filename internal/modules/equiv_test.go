@@ -30,7 +30,7 @@ func spans(ms []filter.Match) [][2]int {
 }
 
 func TestPhoneEquivalentToRegex(t *testing.T) {
-	re := regexp.MustCompile(`[+(]{0,2}\d(?:[ \t().,/\\_+-]{0,3}\d)*`)
+	re := regexp.MustCompile(`[+(]{0,2}\d(?:[ \t(),/\\_+-]{0,3}\d)*`)
 	m := &phoneModule{min: 1}
 	r := rand.New(rand.NewSource(1))
 	alpha := []string{"1", "2", "7", "0", " ", "-", "(", ")", "+", ".", ",", "/", "\\", "_", "a", "\t", "é", "\n"}

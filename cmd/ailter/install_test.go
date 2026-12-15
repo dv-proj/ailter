@@ -114,13 +114,17 @@ func TestInstallUninstallFlow(t *testing.T) {
 	if b, _ := os.ReadFile(cfg); string(b) != string(config.StarterJSON(log, 0)) {
 		t.Errorf("config %q", b)
 	}
+	if !strings.Contains(out.String(), keyLogPath) { // the starter has the log commented
+		t.Errorf("no log.path note for the starter: %s", out.String())
+	}
+	out.Reset()
 	// existing config is never overwritten
 	_ = os.WriteFile(cfg, []byte(cfgDryRun), 0o600)
 	runTaskWith(f, cmdInstall, []string{flagConfig, cfg, flagLog, log}, &out, &errb, os.Getenv)
 	if b, _ := os.ReadFile(cfg); string(b) != cfgDryRun {
 		t.Errorf("config overwritten: %q", b)
 	}
-	if !strings.Contains(out.String(), "log.path") {
+	if !strings.Contains(out.String(), keyLogPath) {
 		t.Errorf("missing hint: %s", out.String())
 	}
 	f.calls, f.exist = nil, true

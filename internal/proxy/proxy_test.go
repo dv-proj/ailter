@@ -24,6 +24,7 @@ import (
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
 	"github.com/dv-proj/ailter/internal/replog"
+	"github.com/dv-proj/ailter/internal/testcfg"
 	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
@@ -67,11 +68,7 @@ func newEnv(t *testing.T, s setup) *env {
 	u, _ := url.Parse(up.URL)
 	eng := s.eng
 	if eng == nil {
-		cfg := s.cfg
-		if cfg == "" {
-			cfg = "{}"
-		}
-		c, err := config.Parse([]byte(cfg))
+		c, err := config.Parse([]byte(testcfg.AllModules(s.cfg)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,7 +382,7 @@ func TestAuditEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { aw.Close() })
-		c, _ := config.Parse([]byte(`{}`))
+		c, _ := config.Parse([]byte(testcfg.AllModules("")))
 		eng, _ := c.Engine(aw.FingerprintFunc())
 		return newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit = aw }})
 	}
@@ -475,12 +472,16 @@ func TestReplacementsSameCodeAsAuditFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rw.Close() })
-	c, _ := config.Parse([]byte(`{}`))
+	c, _ := config.Parse([]byte(testcfg.AllModules("")))
 	eng, _ := c.Engine(aw.FingerprintFunc())
 	e := newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit, o.Replacements = aw, rw }})
 	e.post(pathMessages, mimeJSON, bodyCallPhone)
-	fp := readAudit(t, filepath.Join(dir, "audit.jsonl"))[0].Items[0].FP
-	if want := fp + ":phone:[PHONE_1]:+7 916 123-45-67\n"; readFile(t, rpath) != want {
+	item := readAudit(t, filepath.Join(dir, "audit.jsonl"))[0].Items[0]
+	fp := item.FP
+	if item.PH != "[PHONE_1]" {
+		t.Errorf("audit item %+v", item)
+	}
+	if want := fp + ":phone:" + item.PH + ":+7 916 123-45-67\n"; readFile(t, rpath) != want {
 		t.Errorf("replacements %q, want %q", readFile(t, rpath), want)
 	}
 }

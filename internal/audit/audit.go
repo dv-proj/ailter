@@ -31,6 +31,7 @@ func (o Outcome) String() string { return string(o) }
 // Item is one finding (only with detail).
 type Item struct {
 	Entity string `json:"entity"`
+	PH     string `json:"ph,omitempty"`
 	Path   string `json:"path"`
 	Len    int    `json:"len"`
 	FP     string `json:"fp,omitempty"`
@@ -50,6 +51,10 @@ type Record struct {
 	Blocked  []string       `json:"blocked"`
 	Items    []Item         `json:"items,omitempty"`
 }
+
+// Keep is the number of rotated audit files kept; the replacements file next to
+// the audit file keeps the same number.
+const Keep = 1
 
 // Writer appends records to a file; a nil *Writer is a no-op.
 type Writer struct {
@@ -71,7 +76,7 @@ func New(path string, maxMB int, detail, fingerprint bool) (*Writer, error) {
 		}
 		w.fp = fp
 	}
-	f, err := logfile.Open(path, maxMB, 1)
+	f, err := logfile.Open(path, maxMB, Keep)
 	if err != nil {
 		return nil, err
 	}
