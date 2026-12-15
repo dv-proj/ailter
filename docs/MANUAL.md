@@ -57,6 +57,7 @@ The full design, defaults and acceptance tests are in [docs/SPEC.md](SPEC.md). T
     - [Windows](#windows-4)
     - [Linux and macOS](#linux-and-macos-3)
   - [Logs and audit](#logs-and-audit)
+    - [Replacements file (`log.replacements`)](#replacements-file-logreplacements)
   - [Size and time limits](#size-and-time-limits)
   - [Errors](#errors)
 - [Uninstall](#uninstall)
@@ -623,7 +624,7 @@ The file may contain `//` line comments and `/* */` block comments; the loader s
 
 The installers create the per-user config (see "Basics" for the path) when it is missing and never overwrite it; `ailter init [-config f] [-log f] [-status-port N]` does the same by hand on any OS. A bare `ailter` or `ailter serve` (no flags or arguments) also creates the missing per-user config, without `log.path` and with the status port off, prints one line with its path to stderr and runs it; if the file cannot be created it prints a warning and goes on without a file. With any flag, with `-config` or with `AILTER_CONFIG` set, no file is created. The new file has one config per provider, with `log.path` and, if you chose a status port, `status_listen` in `_default`.
 
-The file is JSON with comments. It starts with a header comment. `_default` also holds commented-out examples of `allow`, `exclude`, `custom`, `audit`, `max_body_mb` and `network`, and a live `"modules": {` ... `},` block whose entity lines are commented out, followed by the real key `"mode": "enforce"`. The `modules` and `exclude` examples are generated from the module catalogue, so they list every entity (with its default action and params) and every exclusion; a new module appears there on its own. To switch an example on, remove the `// ` in front of its lines; the `modules` braces are already on, so uncomment only the entity lines you need (the last one may keep its comma). Each provider config has a comment line `Clients: ...` naming the agents that use it.
+The file is JSON with comments. It starts with a header comment. `_default` also holds a commented-out `"replacements": false` line next to `log.path`, and commented-out examples of `allow`, `exclude`, `custom`, `audit` (with `"fingerprint": false`), `max_body_mb` and `network`, and a live `"modules": {` ... `},` block whose entity lines are commented out, followed by the real key `"mode": "enforce"`. The `modules` and `exclude` examples are generated from the module catalogue, so they list every entity (with its default action and params) and every exclusion; a new module appears there on its own. To switch an example on, remove the `// ` in front of its lines; the `modules` braces are already on, so uncomment only the entity lines you need (the last one may keep its comma). Each provider config has a comment line `Clients: ...` naming the agents that use it.
 
 To get the starter config when a config already exists, replace it: `ailter init -replace-config` (and `ailter install -replace-config` on Windows) renames the old file to `config.YYYYMMDD-HHMMSS.jsonc` (the date and time of the replacement; `-N` is added before `.jsonc` if the name is taken) and writes the new one; nothing is deleted. The default is to keep the old config. `install.sh` and `install.ps1` ask for it when an existing config is found and a service or the tray icon is being set up for the first time (`AILTER_REPLACE_CONFIG=1` answers yes, `0` never asks), and the Windows installer has the unchecked task "Replace the existing config with the starter config" (silent: `/TASKS=replaceconfig`), shown only when a config exists. The ports of the table follow:
 
@@ -845,7 +846,37 @@ By default the log goes to stderr. `log.path` writes it to a file instead (mode 
 {"default": {"log": {"path": "/home/me/.local/state/ailter/ailter.log", "max_mb": 10, "keep": 3}}}
 ```
 
-Messages and logs contain entity names and JSON paths, never values. `audit.path` adds a JSONL audit file (mode 0600, rotated once at `audit.max_mb`); `audit.detail` adds one item per finding and `audit.fingerprint` an 8-hex HMAC per value (random key per process).
+Messages and logs contain entity names and JSON paths, never values, with one opt-in exception described below. `audit.path` adds a JSONL audit file (mode 0600, rotated once at `audit.max_mb`); `audit.detail` adds one item per finding and `audit.fingerprint` an 8-hex HMAC per value (random key per process).
+
+The `findings` field of the info line is a count per request, for example `findings=map[ip:1 phone:20 token:139]`. Agents resend the whole history with every turn, so the same values are counted again in each request; the numbers say how much was found in this request, not how many distinct values exist.
+
+#### Replacements file (`log.replacements`)
+
+Warning: with `log.replacements` the file holds the real secrets and personal data in clear text, the original values that AIlter replaced. This is the only place where AIlter writes a matched value to disk. Switch it on only to tune filters on your own traffic, keep the file private (mode 0600, do not put it in a synced or shared folder), delete it when you are done and never send it to anyone, including in a bug report.
+
+`"replacements": true` in `log` (default `false`, restart-only like all `log.*`) writes every replacement to a second file next to the log: `<log.path stem>.replacements<ext>`, for example `ailter.log` gives `ailter.replacements.log`; a path without an extension gets `.replacements` appended. It has the same rotation (`log.max_mb`, `log.keep`) and mode 0600. It needs `log.path`; without it the start fails with a config error (exit 2).
+
+```json
+{"default": {"log": {"path": "/home/me/.local/state/ailter/ailter.log", "replacements": true}}}
+```
+
+One line per replacement:
+
+```
+<HMAC>:<module>:<placeholder>:<value>
+```
+
+- `HMAC`: 8 hex characters, the HMAC-SHA256 of the value with a random key per process. It equals `fp` of the audit items when `audit.fingerprint` is on, so you can find the path of a value in the audit file and the value itself here by the same code.
+- `module`: the entity name (`token`, `phone`).
+- `placeholder`: the exact text put into the request, for example `[PHONE_1]`. The numbering restarts with every request. A custom `placeholder` format may contain `:`, then the line is ambiguous; the value is always the last field.
+- `value`: the original value on one line, with `\\`, `\n` and `\r` escaped, cut at 4096 bytes with `...`.
+
+A (module, placeholder, value) triple is written once per process, because agents resend the history every turn. The file is written in `dry_run` too (what would be replaced) and for `block` actions.
+
+```bash
+tail -f ~/.local/state/ailter/ailter.replacements.log
+grep ':phone:' ~/.local/state/ailter/ailter.replacements.log
+```
 
 Where the log is by default:
 
@@ -945,7 +976,7 @@ rm ~/Library/LaunchAgents/io.github.dv-proj.ailter.plist
 
 ### Config, log and audit files
 
-Uninstalling does not remove your config, log and audit files (except the default Windows log, which `uninstall.ps1` deletes with its folder). They are where `config`, `log.path` and `audit.path` point. Delete them by hand if you do not need them:
+Uninstalling does not remove your config, log, replacements and audit files (except the default Windows log, which `uninstall.ps1` deletes with its folder). They are where `config`, `log.path` (the replacements file is next to it) and `audit.path` point. Delete them by hand if you do not need them:
 
 - Windows: `Remove-Item -Recurse $env:APPDATA\ailter` (config) and `Remove-Item -Recurse $env:LOCALAPPDATA\ailter` (default log).
 - Linux and macOS: `rm -r ~/.config/ailter ~/.local/state/ailter`.

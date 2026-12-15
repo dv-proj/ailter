@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dv-proj/ailter/internal/filter"
@@ -71,6 +73,25 @@ type LogConfig struct {
 	Path   string    `json:"path"`
 	MaxMB  int       `json:"max_mb"`
 	Keep   int       `json:"keep"`
+	// Replacements writes every replaced value, in clear text, to
+	// ReplacementsPath(Path). It needs Path.
+	Replacements bool `json:"replacements"`
+}
+
+// replacementsInfix is put before the extension of the log path to name the
+// replacements file.
+const replacementsInfix = ".replacements"
+
+// ReplacementsPath is the file of log.replacements for the log file logPath:
+// "<stem>.replacements<ext>" in the same directory ("ailter.log" becomes
+// "ailter.replacements.log", "ailter" becomes "ailter.replacements"). It is ""
+// for an empty logPath.
+func ReplacementsPath(logPath string) string {
+	if logPath == "" {
+		return ""
+	}
+	ext := filepath.Ext(logPath)
+	return strings.TrimSuffix(logPath, ext) + replacementsInfix + ext
 }
 
 // LogLevel is the log.level setting.
@@ -193,15 +214,17 @@ const (
 	keyListen       = "listen"
 	KeyStatusListen = "status_listen"
 	// KeyStatusShutdown is the status_shutdown setting.
-	KeyStatusShutdown = "status_shutdown"
-	keyUpstream       = "upstream"
-	keyMode           = "mode"
-	keyLogLevel       = "log.level"
-	keyLog            = "log"
-	keyAudit          = "audit"
-	keyNetwork        = "network"
-	keyModules        = "modules"
-	keyAction         = "action"
+	KeyStatusShutdown  = "status_shutdown"
+	keyUpstream        = "upstream"
+	keyMode            = "mode"
+	keyLogLevel        = "log.level"
+	keyLog             = "log"
+	keyLogPath         = "log.path"
+	KeyLogReplacements = "log.replacements"
+	keyAudit           = "audit"
+	keyNetwork         = "network"
+	keyModules         = "modules"
+	keyAction          = "action"
 )
 
 // defaultExclude is the default "exclude" list, taken from the exclusion table.

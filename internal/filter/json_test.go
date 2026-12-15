@@ -363,3 +363,41 @@ func TestToolDefKeysDocumented(t *testing.T) {
 		}
 	}
 }
+
+type replacement struct{ entity, placeholder, value string }
+
+// OnReplace sees every replaced value with its placeholder: plain text, JSON
+// strings and an encoded private key (the other call site of the hook).
+func TestOnReplace(t *testing.T) {
+	e := engine(t, "")
+	var got []replacement
+	hook := func(en, ph, v string) { got = append(got, replacement{en, ph, v}) }
+	s := e.NewSession()
+	s.OnReplace = hook
+	s.RedactJSON([]byte(`{"a":"mail x@y.com and x@y.com","b":"tel +7 916 123-45-67"}`))
+	want := []replacement{{"email", phEmail1, mailXY}, {"email", phEmail1, mailXY}, {"phone", "[PHONE_1]", "+7 916 123-45-67"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	got = nil
+	s = e.NewSession()
+	s.OnReplace = hook
+	enc := base64.StdEncoding.EncodeToString([]byte(pemBlock("PRIVATE KEY")))
+	s.RedactJSON([]byte(`{"data":"` + enc + `"}`))
+	if len(got) != 1 || got[0] != (replacement{"private_key", "[PRIVATE_KEY_1]", enc}) {
+		t.Errorf("encoded key: %+v", got)
+	}
+	got = nil
+	s = e.NewSession()
+	s.OnReplace = hook
+	s.RedactText("plain " + mailXY)
+	if len(got) != 1 || got[0].placeholder != "[EMAIL_1]" {
+		t.Errorf("text: %+v", got)
+	}
+	e.NewSession().RedactText(mailXY) // no hook: no panic
+}

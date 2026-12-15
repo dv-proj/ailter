@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -87,6 +88,89 @@ func TestServeAllTwoConfigs(t *testing.T) {
 	}
 }
 
+// log.replacements with audit.fingerprint: the file is named after the log and
+// its codes are the fp of the audit items.
+func TestServeAllReplacements(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	defer up.Close()
+	dir := t.TempDir()
+	logPath := filepath.ToSlash(filepath.Join(dir, logFileName))
+	auditPath := filepath.Join(dir, auditFileName)
+	cfgFile := writeCfg(t, fmt.Sprintf(`{"a":{"status_listen":"off","listen":%q,"upstream":%q,"log":{"path":%q,"replacements":true},"audit":{"path":%q,"detail":true,"fingerprint":true}}}`,
+		addrEphemeral, up.URL, logPath, filepath.ToSlash(auditPath)))
+	cfgs, err := config.LoadAll(config.Overrides{Config: cfgFile}, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addrs := make(chan []net.Addr, 1)
+	done := make(chan int, 1)
+	var errb bytes.Buffer
+	go func() { done <- serveAll(ctx, cfgs, nil, &errb, func(a []net.Addr) { addrs <- a }) }()
+	select {
+	case a := <-addrs:
+		for i := 0; i < 2; i++ { // the second request repeats the first: one line
+			resp, err := http.Post(httpScheme+a[0].String()+"/v1/x", mimeJSON, strings.NewReader(bodyMailIvan))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+	case code := <-done:
+		t.Fatalf(fmtServeEarly, code, errb.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal(msgNotReady)
+	}
+	cancel()
+	<-done
+	var rec struct{ Items []struct{ FP string } }
+	first, _, _ := strings.Cut(readTestFile(t, auditPath), "\n")
+	if err := json.Unmarshal([]byte(first), &rec); err != nil || len(rec.Items) != 1 || rec.Items[0].FP == "" {
+		t.Fatalf("audit %q: %v", first, err)
+	}
+	want := rec.Items[0].FP + ":email:[EMAIL_1]:ivan@example.com\n"
+	rpath := config.ReplacementsPath(logPath)
+	if got := readTestFile(t, rpath); got != want {
+		t.Errorf("replacements %q, want %q", got, want)
+	}
+	if st, err := os.Stat(rpath); err != nil || (runtime.GOOS != osWindows && st.Mode().Perm() != 0o600) {
+		t.Errorf("mode %v %v", st, err)
+	}
+	if strings.Contains(readTestFile(t, filepath.FromSlash(logPath)), "ivan@example.com") {
+		t.Error("the log holds the value")
+	}
+}
+
+func readTestFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// The starter with every example switched on is accepted by serve -check; the
+// replacements setting needs the log path.
+func TestServeCheckStarterAndReplacements(t *testing.T) {
+	on := regexp.MustCompile(`(?m)^(\s*)// ((?:"|\{|\}|\]| ).*)$`)
+	for _, logPath := range []string{filepath.ToSlash(filepath.Join(t.TempDir(), logFileName)), ""} {
+		text := on.ReplaceAll(config.StarterJSON(logPath, 0), []byte("$1$2"))
+		if code, _, stderr := runCLI(t, "", nil, cmdServe, flagCheck, flagConfig, writeCfg(t, string(text))); code != exitOK {
+			t.Errorf("starter with log %q: %d %s", logPath, code, stderr)
+		}
+		on := strings.Replace(string(text), `"replacements": false`, `"replacements": true`, 1)
+		if code, _, stderr := runCLI(t, "", nil, cmdServe, flagCheck, flagConfig, writeCfg(t, on)); code != exitOK {
+			t.Errorf("replacements true with log %q: %d %s", logPath, code, stderr)
+		}
+	}
+	code, _, stderr := runCLI(t, "", nil, cmdServe, flagCheck, flagConfig, writeCfg(t, `{"a":{"log":{"replacements":true}}}`))
+	if code != exitConfig || !strings.Contains(stderr, config.KeyLogReplacements) {
+		t.Errorf("replacements without a log path: %d %s", code, stderr)
+	}
+}
+
 func TestServeAllListenFailureLogged(t *testing.T) {
 	l, err := net.Listen(netTCP, addrEphemeral)
 	if err != nil {
@@ -155,7 +239,7 @@ func TestHelpAndTaskExit(t *testing.T) {
 			t.Errorf("%s: code %d out %q", a, code, out)
 		}
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != osWindows {
 		for _, c := range []string{cmdInstall, cmdUninstall, "status"} {
 			if code, _, errs := runCLI(t, "", nil, c); code != exitRuntime || !strings.Contains(errs, "Windows") {
 				t.Errorf("%s: %d %q", c, code, errs)

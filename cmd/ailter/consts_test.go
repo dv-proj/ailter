@@ -55,4 +55,5 @@ const (
 	fmtLog          = "log:\n%s"
 	msgNotReady     = "not ready"
 	netTCP          = "tcp"
+	osWindows       = "windows"
 )

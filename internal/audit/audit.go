@@ -53,10 +53,9 @@ type Record struct {
 
 // Writer appends records to a file; a nil *Writer is a no-op.
 type Writer struct {
-	f           *logfile.Writer
-	detail      bool
-	fingerprint bool
-	key         []byte
+	f      *logfile.Writer
+	detail bool
+	fp     func(string) string // nil when fingerprints are off
 }
 
 // New opens (or creates, mode 0600) the audit file. An empty path returns nil.
@@ -64,12 +63,13 @@ func New(path string, maxMB int, detail, fingerprint bool) (*Writer, error) {
 	if path == "" {
 		return nil, nil
 	}
-	w := &Writer{detail: detail, fingerprint: fingerprint}
+	w := &Writer{detail: detail}
 	if fingerprint {
-		w.key = make([]byte, 32)
-		if _, err := rand.Read(w.key); err != nil {
+		fp, err := NewFingerprint()
+		if err != nil {
 			return nil, err
 		}
+		w.fp = fp
 	}
 	f, err := logfile.Open(path, maxMB, 1)
 	if err != nil {
@@ -82,23 +82,36 @@ func New(path string, maxMB int, detail, fingerprint bool) (*Writer, error) {
 // Detail reports whether items are written.
 func (w *Writer) Detail() bool { return w != nil && w.detail }
 
+// NewFingerprint returns a function that gives the 8-hex HMAC-SHA256 of a
+// value. The key is random, lives only in the returned function and is never
+// stored, so the fingerprints of one process do not match those of another.
+func NewFingerprint() (func(string) string, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	return func(v string) string {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(v))
+		return hex.EncodeToString(h.Sum(nil)[:4])
+	}, nil
+}
+
 // Fingerprint returns the 8-hex HMAC-SHA256 of v, or "" when fingerprints are
-// off. The key is random per process and never stored.
+// off.
 func (w *Writer) Fingerprint(v string) string {
-	if w == nil || !w.fingerprint {
+	if w == nil || w.fp == nil {
 		return ""
 	}
-	h := hmac.New(sha256.New, w.key)
-	h.Write([]byte(v))
-	return hex.EncodeToString(h.Sum(nil)[:4])
+	return w.fp(v)
 }
 
 // FingerprintFunc returns Fingerprint as a function, or nil when off.
 func (w *Writer) FingerprintFunc() func(string) string {
-	if w == nil || !w.fingerprint {
+	if w == nil {
 		return nil
 	}
-	return w.Fingerprint
+	return w.fp
 }
 
 // Write appends one record, rotating the file at max size.

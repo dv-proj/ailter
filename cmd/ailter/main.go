@@ -26,6 +26,7 @@ import (
 	"github.com/dv-proj/ailter/internal/mode"
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/replog"
 	"github.com/dv-proj/ailter/internal/status"
 	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
@@ -255,6 +256,8 @@ type serveEnv struct {
 	logSets   map[string]config.LogConfig
 	audits    map[string]*audit.Writer
 	auditSets map[string]config.AuditConfig
+	repls     map[string]*replog.Writer // by replacements file path
+	replSets  map[string]config.LogConfig
 	closers   []func()
 
 	statusLog       *slog.Logger // process-level logger (log settings of the first config), no config attribute
@@ -318,6 +321,33 @@ func (e *serveEnv) auditWriter(cfg *config.Config, log *slog.Logger) (*audit.Wri
 	return aw, nil
 }
 
+// replacementsWriter returns the replacements writer of cfg, or nil when
+// log.replacements is off. The file is named after log.path (the same rotation
+// settings); a path shared by several configs is opened once and the first
+// config's settings apply. fp is the fingerprint function of the audit writer
+// (nil: the writer makes its own key).
+func (e *serveEnv) replacementsWriter(cfg *config.Config, fp func(string) string, log *slog.Logger) (*replog.Writer, *serveFail) {
+	if !cfg.Log.Replacements {
+		return nil, nil
+	}
+	path := config.ReplacementsPath(cfg.Log.Path)
+	if rw, ok := e.repls[path]; ok {
+		if p := e.replSets[path]; p.MaxMB != cfg.Log.MaxMB || p.Keep != cfg.Log.Keep {
+			log.Warn("log.path is shared: max_mb/keep of the first config apply to the replacements file", vocab.LogPath, path)
+		}
+		return rw, nil
+	}
+	rw, err := replog.New(path, cfg.Log.MaxMB, cfg.Log.Keep, fp)
+	if err != nil {
+		log.Error("log.replacements", vocab.LogErr, err)
+		return nil, &serveFail{code: exitRuntime}
+	}
+	e.closers = append(e.closers, func() { _ = rw.Close() })
+	e.repls[path] = rw
+	e.replSets[path] = cfg.Log
+	return rw, nil
+}
+
 // buildUnit builds the proxy of one config: logger and audit writer (shared
 // with the other configs through env), filter engine, outbound transport and
 // handler, plus the startup announcement. The announcement runs after the
@@ -328,6 +358,10 @@ func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveCo
 		return serveUnit{}, liveConfig{}, f
 	}
 	aw, f := env.auditWriter(cfg, log)
+	if f != nil {
+		return serveUnit{}, liveConfig{}, f
+	}
+	rw, f := env.replacementsWriter(cfg, aw.FingerprintFunc(), log)
 	if f != nil {
 		return serveUnit{}, liveConfig{}, f
 	}
@@ -345,7 +379,7 @@ func buildUnit(cfg *config.Config, env *serveEnv, named bool) (serveUnit, liveCo
 	env.closers = append(env.closers, tr.CloseIdleConnections)
 	stats := &proxy.Stats{}
 	o := liveOptions(cfg, eng)
-	o.Upstream, o.Log, o.Audit, o.Stats, o.Transport = up, log, aw, stats, tr
+	o.Upstream, o.Log, o.Audit, o.Replacements, o.Stats, o.Transport = up, log, aw, rw, stats, tr
 	handler := proxy.New(o)
 	announce := func(statusAddr string) {
 		attrs := []any{vocab.LogListen, cfg.Listen, vocab.LogUpstream, netx.RedactProxy(up.String()), vocab.LogMode, cfg.Mode, vocab.LogEntities, eng.Names()}
@@ -449,6 +483,8 @@ func serveAll(ctx context.Context, cfgs []*config.Config, load configLoader, std
 		logSets:   map[string]config.LogConfig{},
 		audits:    map[string]*audit.Writer{},
 		auditSets: map[string]config.AuditConfig{},
+		repls:     map[string]*replog.Writer{},
+		replSets:  map[string]config.LogConfig{},
 	}
 	defer func() {
 		for _, c := range env.closers {

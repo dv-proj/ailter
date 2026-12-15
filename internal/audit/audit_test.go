@@ -24,7 +24,7 @@ func TestFileModeAndFingerprint(t *testing.T) {
 		t.Fatalf("mode %v err %v", st.Mode(), err)
 	}
 	a, b := w.Fingerprint(secretWord), w.Fingerprint(secretWord)
-	if len(a) != 8 || a != b || a == w.Fingerprint("other") {
+	if len(a) != 8 || a != b || a == w.Fingerprint(otherWord) {
 		t.Errorf("fp %q %q", a, b)
 	}
 	w2, _ := audit.New(filepath.Join(t.TempDir(), "x.jsonl"), 1, true, true)
@@ -75,5 +75,17 @@ func TestOutcomeString(t *testing.T) {
 		if o.String() != want {
 			t.Errorf("%q, want %q", o.String(), want)
 		}
+	}
+}
+
+func TestNewFingerprint(t *testing.T) {
+	a, err := audit.NewFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := audit.NewFingerprint()
+	first, again := a(secretWord), a(secretWord)
+	if len(first) != 8 || first != again || first == a(otherWord) || first == b(secretWord) {
+		t.Errorf("fingerprints %q %q %q", first, a(otherWord), b(secretWord))
 	}
 }

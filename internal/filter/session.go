@@ -37,6 +37,10 @@ type Session struct {
 	Deadline   time.Time // zero = no limit
 	WantItems  bool      // collect Items
 	KeepValues bool      // store original values in Items (local scan only)
+	// OnReplace, if set, is called for every replaced value with the entity
+	// name, the exact placeholder written into the text and the original value.
+	// It runs on the scanning goroutine, also for block findings and in dry_run.
+	OnReplace func(entity, placeholder, value string)
 
 	Items       []Item
 	BlockPath   string // path of the first block finding
@@ -106,7 +110,7 @@ func (s *Session) redact(text string, secret bool) string {
 			s.record(r, sp, name, value)
 		}
 		b.WriteString(text[pos:sp.Start])
-		b.WriteString(s.placeholder(r.Label, value))
+		b.WriteString(s.replace(r, name, value))
 		pos = sp.End
 	}
 	b.WriteString(text[pos:])
@@ -170,6 +174,15 @@ func (s *Session) reserve(text string) {
 func (s *Session) isPlaceholder(str string) bool {
 	loc := s.e.ph.reserve.FindStringIndex(str)
 	return loc != nil && loc[0] == 0 && loc[1] == len(str)
+}
+
+// replace returns the placeholder for value and reports the replacement.
+func (s *Session) replace(r *Rule, entity, value string) string {
+	p := s.placeholder(r.Label, value)
+	if s.OnReplace != nil {
+		s.OnReplace(entity, p, value)
+	}
+	return p
 }
 
 func (s *Session) placeholder(label, value string) string {

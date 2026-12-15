@@ -482,7 +482,7 @@ func (s *Session) redactEncoded(str, decoded string) (string, bool) {
 	if s.WantItems || best.Action == ActionBlock {
 		s.record(r, best, name, str)
 	}
-	return s.placeholder(r.Label, str), true
+	return s.replace(r, name, str), true
 }
 
 func isBase64Byte(c byte) bool {
