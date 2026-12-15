@@ -14,5 +14,6 @@ const (
 	mailRaw        = "mail a@b.com"
 	mailMasked     = "mail [EMAIL_1]"
 	msgUpstreamHit = "upstream received a request"
+	bodyCallPhone  = `{"messages":[{"content":"call +7 916 123-45-67"}]}`
 	cfgTokenBlock  = `{"modules":{"token":"block"}}`
 )

@@ -13,6 +13,7 @@ The Russian translation is [FAQ.ru.md](FAQ.ru.md). The full guide is the [manual
 - [Why does the log say dry_run?](#why-does-the-log-say-dry_run)
 - [Why is "blocked" empty in the log?](#why-is-blocked-empty-in-the-log)
 - [Why are there so many findings in Claude Code requests?](#why-are-there-so-many-findings-in-claude-code-requests)
+- [How do I see what AIlter replaced?](#how-do-i-see-what-ailter-replaced)
 
 ## Which clients work through AIlter?
 
@@ -123,6 +124,42 @@ Each request carries the system prompt and the context: CLAUDE.md, git status, t
 ```powershell
 ailter scan -show notes.md
 ```
+
+## How do I see what AIlter replaced?
+
+There are three levels, from safe to sensitive.
+
+1. The counters. The info line of the log has `findings=map[ip:1 phone:20 token:139]`: how many values of each entity were found in this request. Agents resend the whole history with every turn, so the same values are counted again in the next request; the numbers are per request, not distinct values.
+
+2. Where a value sits. The audit file with `detail` and `fingerprint` lists the JSON path and an 8-hex code of every finding, still without values:
+
+   ```jsonc
+   "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+   ```
+
+   The same code means the same value within one process run. To list the paths of one value:
+
+   ```bash
+   jq -r '.items[]? | select(.fp == "9f2c1a0b") | .path' /home/me/.local/state/ailter/audit.jsonl
+   ```
+
+3. The values themselves. `log.replacements` writes every replacement, with the original value in clear text, to a second file next to the log. It holds real secrets and personal data: switch it on only to tune filters, keep the file private, delete it afterwards and do not share it.
+
+   ```jsonc
+   "_default": {
+     "log": {"path": "/home/me/.local/state/ailter/ailter.log", "replacements": true},
+     "audit": {"path": "/home/me/.local/state/ailter/audit.jsonl", "detail": true, "fingerprint": true}
+   }
+   ```
+
+   It is read at start, so restart AIlter. Then follow the file or search it:
+
+   ```bash
+   tail -f ~/.local/state/ailter/ailter.replacements.log
+   grep ':phone:' ~/.local/state/ailter/ailter.replacements.log
+   ```
+
+   A line is `<HMAC>:<module>:<placeholder>:<value>`, for example `9f2c1a0b:phone:[PHONE_1]:+7 900 123-45-67`. The first field is the `fp` of the audit item, so you can go from a path in the audit file to the value. Details are in [Logs and audit](MANUAL.md#logs-and-audit).
 
 ## The tray icon, "ailter reload" or "ailter stop" sees nothing, why?
 

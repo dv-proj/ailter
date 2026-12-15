@@ -104,9 +104,7 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	var b strings.Builder
 	b.WriteString(starterHeader)
 	b.WriteString("  \"_default\": {\n")
-	if logPath != "" {
-		fmt.Fprintf(&b, "    \"log\": {\"path\": %s},\n", q(logPath))
-	}
+	b.WriteString(starterLog(q, logPath))
 	if statusPort > 0 {
 		fmt.Fprintf(&b, "    \"status_listen\": %s,\n", q(fmt.Sprintf("127.0.0.1:%d", statusPort)))
 	}
@@ -134,6 +132,31 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	return []byte(b.String())
 }
 
+// starterLog is the "log" part of "_default". With a log path the object is
+// live and the "replacements" line inside it works switched on alone; without
+// one the whole object is an example (the setting needs "path").
+func starterLog(q func(string) string, logPath string) string {
+	if logPath != "" {
+		return "    \"log\": {\n" +
+			"      \"path\": " + q(logPath) + ",\n" +
+			"      " + starterReplacementsDoc + "\n" +
+			"      // \"replacements\": false,\n" +
+			"    },\n"
+	}
+	return "    // Log file (stderr when not set).\n" +
+		"    // \"log\": {\n" +
+		"    //   \"path\": " + q(starterLogFile) + ",\n" +
+		"    //   " + starterReplacementsDoc + "\n" +
+		"    //   \"replacements\": false\n" +
+		"    // },\n"
+}
+
+// starterLogFile is the example log path of a starter without one.
+const starterLogFile = "ailter.log"
+
+// starterReplacementsDoc explains log.replacements in the starter.
+const starterReplacementsDoc = "// Needs \"path\": writes the original value of every replacement to <log>.replacements (sensitive, mode 0600)."
+
 // The explanatory comment lines start with a letter; the example lines start
 // with a quote, a bracket or two spaces after "// " (a test switches them all
 // on and loads the result).
@@ -154,7 +177,8 @@ const starterExamples = `    // Switch an example on by removing the "// " in fr
     //   {"name": "project", "patterns": ["\\bPRJ-[0-9]{4}\\b"], "action": "block", "priority": 95}
     // ], // custom
     // A JSONL file that lists what was redacted (it does not contain the values).
-    // "audit": {"path": {AUDIT}, "detail": true},
+    // Entry "fingerprint" adds an 8-hex code of each value to the items ("detail"); with it on, the lines of the replacements file start with the same code.
+    // "audit": {"path": {AUDIT}, "detail": true, "fingerprint": false},
     // Largest request body that is scanned, in MiB.
     // "max_body_mb": 8,
     // Send traffic to the upstream through a proxy: "env", an http(s):// or socks5h:// URL.

@@ -29,6 +29,7 @@ func TestRestartFields(t *testing.T) {
 		config.KeyStatusListen:   {`{"status_listen":"127.0.0.1:8786"}`, []string{config.KeyStatusListen}},
 		config.KeyStatusShutdown: {`{"status_shutdown":false}`, []string{config.KeyStatusShutdown}},
 		"log members":            {`{"log":{"level":"debug","path":"/x/ailter.log"}}`, []string{"log.level", "log.path"}},
+		"log replacements":       {`{"log":{"path":"/x/ailter.log","replacements":true}}`, []string{"log.path", "log.replacements"}},
 		"audit member":           {`{"audit":{"max_mb":7}}`, []string{"audit.max_mb"}},
 		"network is applied":     {`{"network":{"bind":"127.0.0.1"}}`, nil},
 	} {

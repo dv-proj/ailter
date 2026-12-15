@@ -93,7 +93,7 @@ func TestParseProviders(t *testing.T) {
 
 // Every commented example of the starter config is valid once its "// " is removed.
 func TestStarterExamplesWork(t *testing.T) {
-	on := regexp.MustCompile(`(?m)^(\s*)// ((?:"|\{|\}|\]| ).*)$`).ReplaceAll(config.StarterJSON(logPathL, 8786), []byte("$1$2"))
+	on := uncommentExamples(config.StarterJSON(logPathL, 8786))
 	p := filepath.Join(t.TempDir(), cfgFileName)
 	if err := os.WriteFile(p, on, 0o600); err != nil {
 		t.Fatal(err)
@@ -139,6 +139,15 @@ func TestStarterExamplesWork(t *testing.T) {
 	if !reflect.DeepEqual(c.Exclude, wantExcl) {
 		t.Errorf("exclude example %v, want %v", c.Exclude, wantExcl)
 	}
+}
+
+// keepIndentAndText replaces a match of "(indent)// (text)" by the uncommented line.
+const keepIndentAndText = "$1$2"
+
+// uncommentExamples removes the "// " in front of every example line (not the
+// explanatory lines, which start with a letter).
+func uncommentExamples(text []byte) []byte {
+	return regexp.MustCompile(`(?m)^(\s*)// ((?:"|\{|\}|\]| ).*)$`).ReplaceAll(text, []byte(keepIndentAndText))
 }
 
 func TestStarterListsEveryEntity(t *testing.T) {
@@ -208,7 +217,7 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 			t.Errorf("no commented line for %q", sp.Name)
 			continue
 		}
-		one := re.ReplaceAll(text, []byte("$1$2"))
+		one := re.ReplaceAll(text, []byte(keepIndentAndText))
 		c, err := loadStarterText(t, one)
 		if err != nil {
 			t.Errorf("%s alone: %v", sp.Name, err)
@@ -217,5 +226,42 @@ func TestStarterUncommentOneEntity(t *testing.T) {
 		if _, ok := c.Modules[string(sp.Name)]; !ok || len(c.Modules) != 1 {
 			t.Errorf("%s alone: modules %v", sp.Name, c.Modules)
 		}
+	}
+}
+
+// Both new settings are in the starter, with and without a log path.
+func TestStarterMentionsReplacementsAndFingerprint(t *testing.T) {
+	for _, logPath := range []string{logPathL, ""} {
+		text := string(config.StarterJSON(logPath, 0))
+		for _, want := range []string{`"replacements": false`, `"fingerprint": false`, "<log>.replacements"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("log path %q: no %q in the starter", logPath, want)
+			}
+		}
+	}
+}
+
+// With a log path the replacements line works switched on alone, and with
+// true as well; without one the whole log example works switched on.
+func TestStarterUncommentReplacements(t *testing.T) {
+	line := regexp.MustCompile(`(?m)^(\s*)// ("replacements": false,)$`)
+	text := config.StarterJSON(logPathL, 8786)
+	if !line.Match(text) {
+		t.Fatalf("no commented replacements line:\n%s", text)
+	}
+	on := line.ReplaceAll(text, []byte(keepIndentAndText))
+	c, err := loadStarterText(t, on)
+	if err != nil || c.Log.Replacements || c.Log.Path != logPathL {
+		t.Fatalf("false: %v %+v", err, c.Log)
+	}
+	c, err = loadStarterText(t, []byte(strings.Replace(string(on), `"replacements": false`, `"replacements": true`, 1)))
+	if err != nil || !c.Log.Replacements {
+		t.Fatalf("true: %v %+v", err, c.Log)
+	}
+	// no log.path in the starter: the commented example, all switched on
+	all := uncommentExamples(config.StarterJSON("", 0))
+	c, err = loadStarterText(t, all)
+	if err != nil || c.Log.Path == "" || c.Log.Replacements {
+		t.Fatalf("no path: %v %+v", err, c.Log)
 	}
 }

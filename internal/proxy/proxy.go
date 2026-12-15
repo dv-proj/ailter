@@ -26,6 +26,7 @@ import (
 	"github.com/dv-proj/ailter/internal/audit"
 	"github.com/dv-proj/ailter/internal/filter"
 	"github.com/dv-proj/ailter/internal/mode"
+	"github.com/dv-proj/ailter/internal/replog"
 	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
@@ -59,16 +60,17 @@ func (k ErrorKind) outcome() audit.Outcome {
 
 // Options configure the proxy.
 type Options struct {
-	Upstream    *url.URL
-	Engine      *filter.Engine
-	Log         *slog.Logger
-	Restore     bool
-	DryRun      bool
-	MaxBody     int64             // request body limit; also the limit for restoring a JSON response; required (the defaults live in config.Default)
-	ScanTimeout time.Duration     // time budget to scan one request; required
-	Audit       *audit.Writer     // may be nil
-	Transport   http.RoundTripper // outbound transport; nil = http.DefaultTransport; Reload replaces it when not nil
-	Stats       *Stats            // request counters; may be nil
+	Upstream     *url.URL
+	Engine       *filter.Engine
+	Log          *slog.Logger
+	Restore      bool
+	DryRun       bool
+	MaxBody      int64             // request body limit; also the limit for restoring a JSON response; required (the defaults live in config.Default)
+	ScanTimeout  time.Duration     // time budget to scan one request; required
+	Audit        *audit.Writer     // may be nil
+	Replacements *replog.Writer    // original values of the replacements; may be nil
+	Transport    http.RoundTripper // outbound transport; nil = http.DefaultTransport; Reload replaces it when not nil
+	Stats        *Stats            // request counters; may be nil
 }
 
 type restorerKey struct{}
@@ -99,7 +101,7 @@ type live struct {
 // a request uses the settings that were current when it arrived, nothing on
 // the request path takes a lock.
 type Handler struct {
-	fixed Options // Upstream, Log, Audit, Stats: never replaced
+	fixed Options // Upstream, Log, Audit, Replacements, Stats: never replaced
 	cur   atomic.Pointer[live]
 	rp    *httputil.ReverseProxy
 }
@@ -296,6 +298,13 @@ func scan(w http.ResponseWriter, r *http.Request, o *Options) (raw []byte, res *
 	sess := o.Engine.NewSession()
 	sess.Deadline = time.Now().Add(o.ScanTimeout)
 	sess.WantItems = o.Audit.Detail() || o.Log.Enabled(context.Background(), slog.LevelDebug)
+	if o.Replacements != nil {
+		sess.OnReplace = func(entity, placeholder, value string) {
+			if err := o.Replacements.Write(entity, placeholder, value); err != nil {
+				o.Log.Error("replacements write failed", vocab.LogErr, err)
+			}
+		}
+	}
 	res = &scanResult{sess: sess}
 	var out []byte
 	if strings.Contains(strings.ToLower(ct), "json") && jsonValid(raw) {

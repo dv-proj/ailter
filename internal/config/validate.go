@@ -78,6 +78,9 @@ func (c *Config) validate() error {
 	if c.Log.Keep < 1 || c.Log.Keep > 20 {
 		return fmt.Errorf("config: log.keep: %d must be in 1..20", c.Log.Keep)
 	}
+	if c.Log.Replacements && c.Log.Path == "" {
+		return fmt.Errorf("config: %s needs %s: the replacements file is written next to the log file", KeyLogReplacements, keyLogPath)
+	}
 	if c.Audit.MaxMB < 1 {
 		return fmt.Errorf("config: audit.max_mb: %d must be >= 1", c.Audit.MaxMB)
 	}

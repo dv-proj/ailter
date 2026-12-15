@@ -71,6 +71,8 @@ func TestInvalid(t *testing.T) {
 		{`{"log":{"max_mb":0}}`, "log.max_mb"},
 		{`{"log":{"keep":0}}`, "log.keep"},
 		{`{"log":{"keep":21}}`, "log.keep"},
+		{`{"log":{"replacements":true}}`, config.KeyLogReplacements},
+		{`{"log":{"replacements":true,"path":""}}`, config.KeyLogReplacements},
 		{`{"network":{"proxy":"ftp://h:21"}}`, keyNetworkProxy},
 		{`{"network":{"proxy":"h:3128"}}`, keyNetworkProxy},
 		{`{"network":{"proxy":"http://"}}`, keyNetworkProxy},
@@ -407,4 +409,45 @@ func TestStatusShutdownShared(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), config.KeyStatusShutdown) || !strings.Contains(err.Error(), quotedA) || !strings.Contains(err.Error(), quotedB) {
 		t.Errorf("disagreeing configs must fail: %v", err)
 	}
+}
+
+func TestReplacementsPath(t *testing.T) {
+	d := filepath.Join("home", "me", "state")
+	const stem = "ailter" // the file name without the extension
+	for _, c := range []struct{ in, want string }{
+		{filepath.Join(d, stem+".log"), filepath.Join(d, stem+".replacements.log")},
+		{filepath.Join(d, stem), filepath.Join(d, stem+".replacements")},
+		{filepath.Join(d, "my.app.log"), filepath.Join(d, "my.app.replacements.log")},
+		{filepath.Join("dir.d", stem), filepath.Join("dir.d", stem+".replacements")},
+		{stem + ".txt", stem + ".replacements.txt"},
+		{"", ""},
+	} {
+		if got := config.ReplacementsPath(c.in); got != c.want {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestLogReplacementsSetting(t *testing.T) {
+	c, err := config.Parse([]byte(`{}`))
+	if err != nil || c.Log.Replacements {
+		t.Fatalf("default: %v %+v", err, c.Log)
+	}
+	c, err = config.Parse([]byte(`{"log":{"path":"/l/ailter.log","replacements":true}}`))
+	if err != nil || !c.Log.Replacements {
+		t.Fatalf("on: %v %+v", err, c.Log)
+	}
+	vals, err := c.Explain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range vals {
+		if v.Path == config.KeyLogReplacements {
+			if v.Value != "true" {
+				t.Errorf("explain value %q", v.Value)
+			}
+			return
+		}
+	}
+	t.Error("log.replacements is not in the explain output")
 }

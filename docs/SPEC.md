@@ -136,6 +136,7 @@ Named configs. The file is an object of named configs (top-level key = name, val
 | `log.path` | string | `""` (stderr) | log to this file only (mode 0600, parent directory created, append); if it cannot be opened the start fails with exit 1 |
 | `log.max_mb` | int >= 1 | `10` | at this size, rotate: `<path>` -> `<path>.1` -> ... -> `<path>.<keep>` |
 | `log.keep` | int 1..20 | `3` | number of rotated files kept; the oldest is dropped |
+| `log.replacements` | bool | `false` | write every replacement, with the original value in clear text, to `<log.path stem>.replacements<ext>` (section 9); needs `log.path`, otherwise exit 2; same rotation and mode 0600; restart-only |
 | `audit.path` | string | `""` (off) | JSONL file, created with mode 0600 |
 | `audit.detail` | bool | `false` | write one item per finding (entity, path, length) |
 | `audit.fingerprint` | bool | `false` | add an 8-hex HMAC-SHA256 of each value; the key is random per process and never written anywhere |
@@ -316,8 +317,9 @@ Status codes: 400 the request body cannot be read (`cannot read the request body
 
 ## 9. Logging, audit, dry-run
 
-- No log line or audit record, at any level, contains a matched value, a part of one, or the surrounding text. `debug` adds per-finding `entity`, `path`, `len`.
-- Info line per request with findings: `req`, `method`, `path`, `outcome` (`forwarded|blocked|dry_run|error`), `findings` (entity → count), `blocked`, `scan_ms`, `bytes`.
+- No log line or audit record, at any level, contains a matched value, a part of one, or the surrounding text, with one opt-in exception: the replacements file (below). `debug` adds per-finding `entity`, `path`, `len`.
+- Replacements file, `log.replacements` (off by default, restart-only): the exception to the rule above. It holds the original values, real secrets and personal data in clear text, so it is for tuning filters only; keep it private (mode 0600) and delete it after. It is `<log.path stem>.replacements<ext>` (`ailter.log` -> `ailter.replacements.log`; no extension -> `<path>.replacements`), has the rotation of the log (`log.max_mb`, `log.keep`) and needs `log.path` (otherwise a config error, exit 2). One line per replacement: `<HMAC>:<module>:<placeholder>:<value>`. `HMAC` is the 8-hex HMAC-SHA256 of the value with the random per-process key, equal to `fp` of the audit items when `audit.fingerprint` is on. `module` is the entity name. `placeholder` is the exact text put into the request (`[PHONE_1]`; the numbering restarts with every request; a custom placeholder format may contain `:`, so the line can be ambiguous and the value is the last field). `value` is the original value on one line (`\\`, `\n`, `\r` escaped), cut at 4096 bytes with `...`. A (module, placeholder, value) triple is written once per process. It is written in `dry_run` (what would be replaced) and for `block` actions.
+- Info line per request with findings: `req`, `method`, `path`, `outcome` (`forwarded|blocked|dry_run|error`), `findings` (entity → count for this request; the history that agents resend is counted again in every request), `blocked`, `scan_ms`, `bytes`.
 - Startup line: listen, upstream, mode, and enabled entities as `name=action/prio`. `dry_run` logs a `warn` at startup: "requests are forwarded UNFILTERED".
 - Audit JSONL (one line per request that has findings or an error):
 ```json

@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +23,7 @@ import (
 	"github.com/dv-proj/ailter/internal/filter"
 	"github.com/dv-proj/ailter/internal/netx"
 	"github.com/dv-proj/ailter/internal/proxy"
+	"github.com/dv-proj/ailter/internal/replog"
 	"github.com/dv-proj/ailter/internal/vocab"
 	"github.com/dv-proj/ailter/internal/wire"
 )
@@ -386,7 +390,7 @@ func TestAuditEndToEnd(t *testing.T) {
 		return newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit = aw }})
 	}
 	e := mk()
-	e.post(pathMessages, mimeJSON, `{"messages":[{"content":"call +7 916 123-45-67"}]}`)
+	e.post(pathMessages, mimeJSON, bodyCallPhone)
 	e.post(pathMessages, mimeJSON, `{"messages":[{"content":"x"},{"content":"again +7 916 123-45-67"}]}`)
 	e.post(pathMessages, mimeJSON, `{"messages":[{"content":"nothing here"}]}`)
 	recs := readAudit(t, path)
@@ -400,7 +404,7 @@ func TestAuditEndToEnd(t *testing.T) {
 		t.Errorf("record: %+v", recs[1])
 	}
 	e2 := mk() // "restart": a new key
-	e2.post(pathMessages, mimeJSON, `{"messages":[{"content":"call +7 916 123-45-67"}]}`)
+	e2.post(pathMessages, mimeJSON, bodyCallPhone)
 	recs = readAudit(t, path)
 	if len(recs) != 3 || recs[2].Items[0].FP == recs[0].Items[0].FP {
 		t.Errorf("fp after restart: %+v", recs)
@@ -411,6 +415,73 @@ func TestAuditEndToEnd(t *testing.T) {
 		if strings.Contains(raw, v) {
 			t.Errorf("audit file contains %q:\n%s", v, raw)
 		}
+	}
+}
+
+func TestReplacementsEndToEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ailter.replacements.log")
+	mk := func(rw *replog.Writer, dry bool) *env {
+		return newEnv(t, setup{cfg: cfgTokenBlock, mutate: func(o *proxy.Options) { o.Replacements = rw; o.DryRun = dry }})
+	}
+	rw, err := replog.New(path, 1, 1, func(v string) string { return "fp" + strconv.Itoa(len(v)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	e := mk(rw, false)
+	body := `{"messages":[{"content":"call +7 916 123-45-67"},{"content":"again +7 916 123-45-67 and mail a@b.com"}]}`
+	e.post(pathMessages, mimeJSON, body)
+	e.post(pathMessages, mimeJSON, body) // the same history again: written once
+	want := []string{"fp16:phone:[PHONE_1]:+7 916 123-45-67", "fp7:email:[EMAIL_1]:a@b.com"}
+	if got := strings.Split(strings.TrimSpace(readFile(t, path)), "\n"); !slices.Equal(got, want) {
+		t.Errorf("lines %q, want %q", got, want)
+	}
+	// block actions and dry_run are written too
+	e = mk(rw, false)
+	if resp, _ := e.post(pathMessages, mimeJSON, `{"m":"key AKIAIOSFODNN7EXAMPLE"}`); resp.StatusCode != http.StatusForbidden {
+		t.Errorf(fmtStatus, resp.StatusCode)
+	}
+	mk(rw, true).post(pathMessages, mimeJSON, `{"m":"mail c@d.com"}`)
+	out := readFile(t, path)
+	for _, w := range []string{":token:[TOKEN_1]:AKIAIOSFODNN7EXAMPLE\n", ":email:[EMAIL_1]:c@d.com\n"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
+	}
+}
+
+func TestReplacementsOffWritesNothing(t *testing.T) {
+	e := newEnv(t, setup{})
+	e.post(pathMessages, mimeJSON, bodyCallPhone)
+	if got := e.upstreamBodies(); len(got) != 1 || strings.Contains(got[0], "916") {
+		t.Fatalf(fmtUpstreamGot, got)
+	}
+	// a nil writer is a no-op, and the proxy runs without one
+	var rw *replog.Writer
+	e = newEnv(t, setup{mutate: func(o *proxy.Options) { o.Replacements = rw }})
+	e.post(pathMessages, mimeJSON, bodyCallPhone)
+}
+
+func TestReplacementsSameCodeAsAuditFingerprint(t *testing.T) {
+	dir := t.TempDir()
+	aw, err := audit.New(filepath.Join(dir, "audit.jsonl"), 1, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aw.Close() })
+	rpath := filepath.Join(dir, "r.log")
+	rw, err := replog.New(rpath, 1, 1, aw.FingerprintFunc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rw.Close() })
+	c, _ := config.Parse([]byte(`{}`))
+	eng, _ := c.Engine(aw.FingerprintFunc())
+	e := newEnv(t, setup{eng: eng, mutate: func(o *proxy.Options) { o.Audit, o.Replacements = aw, rw }})
+	e.post(pathMessages, mimeJSON, bodyCallPhone)
+	fp := readAudit(t, filepath.Join(dir, "audit.jsonl"))[0].Items[0].FP
+	if want := fp + ":phone:[PHONE_1]:+7 916 123-45-67\n"; readFile(t, rpath) != want {
+		t.Errorf("replacements %q, want %q", readFile(t, rpath), want)
 	}
 }
 
