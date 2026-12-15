@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -108,9 +109,14 @@ func StarterJSON(logPath string, statusPort int) []byte {
 	if statusPort > 0 {
 		fmt.Fprintf(&b, "    \"status_listen\": %s,\n", q(fmt.Sprintf("127.0.0.1:%d", statusPort)))
 	}
-	audit := "audit.jsonl"
+	// An absolute path: a bare file name would land in the working directory of the process.
+	dir := DefaultLogDir(os.Getenv)
 	if logPath != "" {
-		audit = filepath.Join(filepath.Dir(logPath), "audit.jsonl")
+		dir = filepath.Dir(logPath)
+	}
+	audit := "audit.jsonl"
+	if dir != "" {
+		audit = filepath.Join(dir, audit)
 	}
 	ex := strings.NewReplacer("{AUDIT}", q(audit), "{EXCLUDE}", starterExclude(), "{MODULES}", starterModules())
 	b.WriteString(ex.Replace(starterExamples))

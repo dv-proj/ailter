@@ -265,3 +265,19 @@ func TestStarterUncommentReplacements(t *testing.T) {
 		t.Fatalf("no path: %v %+v", err, c.Log)
 	}
 }
+
+// Without a log path the audit example must still hold an absolute path: a bare
+// file name would be resolved against the working directory of the process.
+func TestStarterAuditPathIsAbsoluteWithoutLog(t *testing.T) {
+	t.Setenv("HOME", homeU)
+	t.Setenv(envXDGState, "")
+	t.Setenv(envLocalAppData, testLocalAppData)
+	m := regexp.MustCompile(`// "audit": \{"path": ("(?:[^"\\]|\\.)*")`).FindSubmatch(config.StarterJSON("", 0))
+	if m == nil {
+		t.Fatal("no audit example in the starter config")
+	}
+	p, err := strconv.Unquote(string(m[1]))
+	if err != nil || !filepath.IsAbs(p) {
+		t.Errorf("audit path %s (%v) is not absolute", m[1], err)
+	}
+}

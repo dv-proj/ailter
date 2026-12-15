@@ -31,6 +31,27 @@ func TestDefaultPathFor(t *testing.T) {
 	}
 }
 
+func TestDefaultLogDirFor(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	for _, c := range []struct {
+		goos       platform.GOOS
+		home, want string
+		env        map[string]string
+	}{
+		{osWindows, "", `C:\L\ailter`, map[string]string{envLocalAppData: `C:\L\`}},
+		{osWindows, `C:\Users\u`, "", nil},
+		{osLinux, homeU, "/home/u/.local/state/ailter", nil},
+		{osLinux, homeU, "/s/ailter", map[string]string{envXDGState: "/s"}},
+		{osLinux, homeU, "/home/u/.local/state/ailter", map[string]string{envXDGState: "rel"}},
+		{"darwin", "/Users/u", "/Users/u/Library/Logs", nil},
+		{osLinux, "", "", nil},
+	} {
+		if got := config.DefaultLogDirFor(c.goos, env(c.env), c.home); got != c.want {
+			t.Errorf("%s %v home=%q: got %q, want %q", c.goos, c.env, c.home, got, c.want)
+		}
+	}
+}
+
 func TestResolvePath(t *testing.T) {
 	home := t.TempDir()
 	env := map[string]string{envXDG: home, envAppData: home} // APPDATA is what Windows uses
